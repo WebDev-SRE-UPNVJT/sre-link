@@ -29,10 +29,14 @@ export async function POST(request) {
     targetUrl: body?.targetUrl,
     customSlug: body?.customSlug,
     title: body?.title,
+    expiresAt: body?.expiresAt,
+    utm: body?.utm,
+    password: body?.password,
     createdBy: {
       sub: session.sub,
       name: session.name,
       email: session.email,
+      accountType: session.accountType,
     },
   });
 

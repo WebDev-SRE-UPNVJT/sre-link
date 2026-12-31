@@ -6,23 +6,25 @@ import crypto from "crypto";
 const DATA_DIR = process.env.VERCEL
   ? path.join(os.tmpdir(), "sre-link-data")
   : path.join(process.cwd(), "data");
-const DATA_FILE = path.join(DATA_DIR, "links.json");
+const LINKS_FILE = path.join(DATA_DIR, "links.json");
+const LOGS_FILE = path.join(DATA_DIR, "logs.json");
 
 const RESERVED_SLUGS = new Set(["login", "api", "r", "admin", "dashboard", "_next"]);
 const SLUG_REGEX = /^[a-zA-Z0-9_-]{2,64}$/;
+const MAX_LOGS = 1000;
 
-async function ensureDataFile() {
+async function ensureJsonFile(filePath) {
   await fs.mkdir(DATA_DIR, { recursive: true });
   try {
-    await fs.access(DATA_FILE);
+    await fs.access(filePath);
   } catch {
-    await fs.writeFile(DATA_FILE, JSON.stringify([], null, 2), "utf8");
+    await fs.writeFile(filePath, JSON.stringify([], null, 2), "utf8");
   }
 }
 
-async function readAllLinks() {
-  await ensureDataFile();
-  const raw = await fs.readFile(DATA_FILE, "utf8");
+async function readJsonArray(filePath) {
+  await ensureJsonFile(filePath);
+  const raw = await fs.readFile(filePath, "utf8");
   try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -31,9 +33,9 @@ async function readAllLinks() {
   }
 }
 
-async function writeAllLinks(links) {
-  await ensureDataFile();
-  await fs.writeFile(DATA_FILE, JSON.stringify(links, null, 2), "utf8");
+async function writeJsonArray(filePath, items) {
+  await ensureJsonFile(filePath);
+  await fs.writeFile(filePath, JSON.stringify(items, null, 2), "utf8");
 }
 
 export function normalizeUrl(input) {
@@ -78,25 +80,147 @@ export function validateSlug(slug) {
   return { ok: true, slug: cleaned };
 }
 
-export async function listLinks() {
-  const links = await readAllLinks();
-  return links.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+function hashPassword(plain) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(String(plain), salt, 32).toString("hex");
+  return `${salt}:${derived}`;
 }
 
-export async function getLinkBySlug(slug) {
+export function verifyLinkPassword(link, plain) {
+  if (!link?.passwordHash) return true;
+  if (!plain || typeof plain !== "string") return false;
+  const [salt, storedHex] = String(link.passwordHash).split(":");
+  if (!salt || !storedHex) return false;
+  try {
+    const derived = crypto.scryptSync(plain, salt, 32);
+    const stored = Buffer.from(storedHex, "hex");
+    if (derived.length !== stored.length) return false;
+    return crypto.timingSafeEqual(derived, stored);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeUtm(utmInput) {
+  const source = String(utmInput?.source || "").trim();
+  const medium = String(utmInput?.medium || "").trim();
+  const campaign = String(utmInput?.campaign || "").trim();
+  if (!source && !medium && !campaign) return null;
+  return {
+    ...(source ? { source } : {}),
+    ...(medium ? { medium } : {}),
+    ...(campaign ? { campaign } : {}),
+  };
+}
+
+function parseExpiresAt(input) {
+  if (!input) return { ok: true, value: null };
+  const date = new Date(input);
+  if (Number.isNaN(date.getTime())) {
+    return { ok: false, error: "Format tanggal kedaluwarsa tidak valid." };
+  }
+  return { ok: true, value: date.toISOString() };
+}
+
+export function isLinkExpired(link) {
+  if (!link?.expiresAt) return false;
+  return new Date(link.expiresAt).getTime() <= Date.now();
+}
+
+export function buildDestinationUrl(link) {
+  const url = new URL(link.targetUrl);
+  if (link.utm?.source) url.searchParams.set("utm_source", link.utm.source);
+  if (link.utm?.medium) url.searchParams.set("utm_medium", link.utm.medium);
+  if (link.utm?.campaign) url.searchParams.set("utm_campaign", link.utm.campaign);
+  return url.toString();
+}
+
+export function sanitizeLink(link) {
+  if (!link) return null;
+  const { passwordHash, ...rest } = link;
+  return {
+    ...rest,
+    isProtected: Boolean(passwordHash),
+  };
+}
+
+export async function appendLog({ action, user, link, details }) {
+  const logs = await readJsonArray(LOGS_FILE);
+  const entry = {
+    id: crypto.randomUUID(),
+    action,
+    userId: user?.sub ? String(user.sub) : "unknown",
+    userName: user?.name || "Pengguna",
+    userEmail: user?.email || "",
+    userRole: user?.accountType || "MEMBER",
+    linkId: link?.id || null,
+    slug: link?.slug || null,
+    targetUrl: link?.targetUrl || null,
+    details: details || "",
+    createdAt: new Date().toISOString(),
+  };
+  logs.unshift(entry);
+  if (logs.length > MAX_LOGS) {
+    logs.length = MAX_LOGS;
+  }
+  await writeJsonArray(LOGS_FILE, logs);
+  return entry;
+}
+
+export async function listLogs({ userId, action, query } = {}) {
+  const logs = await readJsonArray(LOGS_FILE);
+  const q = String(query || "").trim().toLowerCase();
+  const uid = String(userId || "").trim();
+  const act = String(action || "").trim().toUpperCase();
+
+  return logs.filter((item) => {
+    if (uid && item.userId !== uid) return false;
+    if (act && item.action !== act) return false;
+    if (!q) return true;
+    return (
+      (item.slug || "").toLowerCase().includes(q) ||
+      (item.userName || "").toLowerCase().includes(q) ||
+      (item.userEmail || "").toLowerCase().includes(q) ||
+      (item.userId || "").toLowerCase().includes(q) ||
+      (item.details || "").toLowerCase().includes(q)
+    );
+  });
+}
+
+export async function listLinks() {
+  const links = await readJsonArray(LINKS_FILE);
+  return links
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .map(sanitizeLink);
+}
+
+export async function getRawLinkBySlug(slug) {
   const target = String(slug || "").trim().toLowerCase();
   if (!target) return null;
-  const links = await readAllLinks();
+  const links = await readJsonArray(LINKS_FILE);
   return links.find((item) => item.slug.toLowerCase() === target) || null;
 }
 
-export async function createLink({ targetUrl, customSlug, title, createdBy }) {
+export async function createLink({
+  targetUrl,
+  customSlug,
+  title,
+  expiresAt,
+  utm,
+  password,
+  createdBy,
+}) {
   const normalizedUrl = normalizeUrl(targetUrl);
   if (!normalizedUrl) {
     return { ok: false, status: 400, error: "URL tujuan tidak valid." };
   }
 
-  const links = await readAllLinks();
+  const expiryCheck = parseExpiresAt(expiresAt);
+  if (!expiryCheck.ok) {
+    return { ok: false, status: 400, error: expiryCheck.error };
+  }
+
+  const links = await readJsonArray(LINKS_FILE);
   let finalSlug = String(customSlug || "").trim();
 
   if (finalSlug) {
@@ -115,8 +239,10 @@ export async function createLink({ targetUrl, customSlug, title, createdBy }) {
     } while (links.some((item) => item.slug.toLowerCase() === finalSlug.toLowerCase()));
   }
 
+  const cleanPassword = String(password || "").trim();
   const now = new Date().toISOString();
   const parsedHost = new URL(normalizedUrl).hostname.replace(/^www\./, "");
+
   const record = {
     id: crypto.randomUUID(),
     slug: finalSlug,
@@ -124,18 +250,42 @@ export async function createLink({ targetUrl, customSlug, title, createdBy }) {
     title: String(title || "").trim() || parsedHost,
     clicks: 0,
     isActive: true,
-    createdBy: createdBy || null,
+    expiresAt: expiryCheck.value,
+    utm: normalizeUtm(utm),
+    passwordHash: cleanPassword ? hashPassword(cleanPassword) : null,
+    createdBy: createdBy
+      ? {
+          sub: String(createdBy.sub),
+          name: createdBy.name || "",
+          email: createdBy.email || "",
+          accountType: createdBy.accountType || "MEMBER",
+        }
+      : null,
     createdAt: now,
     updatedAt: now,
   };
 
   links.unshift(record);
-  await writeAllLinks(links);
-  return { ok: true, link: record };
+  await writeJsonArray(LINKS_FILE, links);
+
+  await appendLog({
+    action: "CREATE_LINK",
+    user: createdBy,
+    link: record,
+    details: [
+      record.expiresAt ? "time-based" : null,
+      record.utm ? "utm" : null,
+      record.passwordHash ? "protected" : null,
+    ]
+      .filter(Boolean)
+      .join(", "),
+  });
+
+  return { ok: true, link: sanitizeLink(record) };
 }
 
-export async function updateLink(id, updates) {
-  const links = await readAllLinks();
+export async function updateLink(id, updates, actor) {
+  const links = await readJsonArray(LINKS_FILE);
   const idx = links.findIndex((item) => item.id === id);
   if (idx === -1) {
     return { ok: false, status: 404, error: "Shortlink tidak ditemukan." };
@@ -166,6 +316,24 @@ export async function updateLink(id, updates) {
     nextUrl = normalized;
   }
 
+  let nextExpiresAt = current.expiresAt || null;
+  if (updates.expiresAt !== undefined) {
+    const expiryCheck = parseExpiresAt(updates.expiresAt);
+    if (!expiryCheck.ok) {
+      return { ok: false, status: 400, error: expiryCheck.error };
+    }
+    nextExpiresAt = expiryCheck.value;
+  }
+
+  const nextUtm = updates.utm !== undefined ? normalizeUtm(updates.utm) : current.utm || null;
+
+  let nextPasswordHash = current.passwordHash || null;
+  if (updates.clearPassword) {
+    nextPasswordHash = null;
+  } else if (typeof updates.password === "string" && updates.password.trim()) {
+    nextPasswordHash = hashPassword(updates.password.trim());
+  }
+
   const nextTitle =
     typeof updates.title === "string"
       ? updates.title.trim() || new URL(nextUrl).hostname.replace(/^www\./, "")
@@ -180,28 +348,54 @@ export async function updateLink(id, updates) {
     targetUrl: nextUrl,
     title: nextTitle,
     isActive: nextActive,
+    expiresAt: nextExpiresAt,
+    utm: nextUtm,
+    passwordHash: nextPasswordHash,
     updatedAt: new Date().toISOString(),
   };
 
   links[idx] = updated;
-  await writeAllLinks(links);
-  return { ok: true, link: updated };
+  await writeJsonArray(LINKS_FILE, links);
+
+  const isToggleOnly =
+    typeof updates.isActive === "boolean" &&
+    updates.slug === undefined &&
+    updates.targetUrl === undefined &&
+    updates.title === undefined;
+
+  await appendLog({
+    action: isToggleOnly ? "TOGGLE_LINK" : "UPDATE_LINK",
+    user: actor,
+    link: updated,
+    details: isToggleOnly ? (updated.isActive ? "diaktifkan" : "dinonaktifkan") : "diperbarui",
+  });
+
+  return { ok: true, link: sanitizeLink(updated) };
 }
 
-export async function deleteLink(id) {
-  const links = await readAllLinks();
-  const nextLinks = links.filter((item) => item.id !== id);
-  if (nextLinks.length === links.length) {
+export async function deleteLink(id, actor) {
+  const links = await readJsonArray(LINKS_FILE);
+  const target = links.find((item) => item.id === id);
+  if (!target) {
     return { ok: false, status: 404, error: "Shortlink tidak ditemukan." };
   }
-  await writeAllLinks(nextLinks);
+  const nextLinks = links.filter((item) => item.id !== id);
+  await writeJsonArray(LINKS_FILE, nextLinks);
+
+  await appendLog({
+    action: "DELETE_LINK",
+    user: actor,
+    link: target,
+    details: "dihapus",
+  });
+
   return { ok: true };
 }
 
 export async function recordClick(slug) {
   const target = String(slug || "").trim().toLowerCase();
   if (!target) return null;
-  const links = await readAllLinks();
+  const links = await readJsonArray(LINKS_FILE);
   const idx = links.findIndex((item) => item.slug.toLowerCase() === target);
   if (idx === -1) return null;
 
@@ -210,6 +404,6 @@ export async function recordClick(slug) {
     clicks: (links[idx].clicks || 0) + 1,
     lastClickedAt: new Date().toISOString(),
   };
-  await writeAllLinks(links);
-  return links[idx];
+  await writeJsonArray(LINKS_FILE, links);
+  return sanitizeLink(links[idx]);
 }

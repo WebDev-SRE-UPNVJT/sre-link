@@ -16,12 +16,20 @@ export async function PATCH(request, context) {
     return NextResponse.json({ error: "Format JSON tidak valid." }, { status: 400 });
   }
 
-  const result = await updateLink(id, {
-    title: body?.title,
-    slug: body?.slug,
-    targetUrl: body?.targetUrl,
-    isActive: body?.isActive,
-  });
+  const result = await updateLink(
+    id,
+    {
+      title: body?.title,
+      slug: body?.slug,
+      targetUrl: body?.targetUrl,
+      isActive: body?.isActive,
+      expiresAt: body?.expiresAt,
+      utm: body?.utm,
+      password: body?.password,
+      clearPassword: body?.clearPassword,
+    },
+    session
+  );
 
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: result.status });
@@ -37,7 +45,7 @@ export async function DELETE(_request, context) {
   }
 
   const { id } = await context.params;
-  const result = await deleteLink(id);
+  const result = await deleteLink(id, session);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: result.status });
   }

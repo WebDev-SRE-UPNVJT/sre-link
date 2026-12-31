@@ -1,6 +1,22 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
 
 function formatShortHost(shortBaseUrl) {
   try {
@@ -31,6 +47,22 @@ function formatDate(iso) {
   }
 }
 
+function formatExpiry(iso) {
+  if (!iso) return "";
+  try {
+    return new Intl.DateTimeFormat("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(iso));
+  } catch {
+    return "";
+  }
+}
+
 function randomSlugSuggestion() {
   const words = ["sre", "event", "oprec", "info", "daftar", "materi"];
   const prefix = words[Math.floor(Math.random() * words.length)];
@@ -38,15 +70,34 @@ function randomSlugSuggestion() {
   return `${prefix}-${suffix}`;
 }
 
+function getDefaultExpiryParts() {
+  const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  return {
+    day: d.getDate(),
+    month: d.getMonth(),
+    year: d.getFullYear(),
+    hour: d.getHours(),
+    minute: d.getMinutes(),
+  };
+}
+
 export default function DashboardClient({ session, initialLinks, shortBaseUrl }) {
   const [links, setLinks] = useState(initialLinks || []);
   const [activeTab, setActiveTab] = useState("links"); // "links" | "analytics" | "domains"
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  // Composer state
+  // Create Link Modal state
+  const [createModalOpen, setCreateModalOpen] = useState(false);
   const [targetUrl, setTargetUrl] = useState("");
-  const [customSlug, setCustomSlug] = useState("");
   const [title, setTitle] = useState("");
+  const [customSlug, setCustomSlug] = useState("");
+  const [hasExpiry, setHasExpiry] = useState(false);
+  const [expiryParts, setExpiryParts] = useState(getDefaultExpiryParts);
+  const [utmSource, setUtmSource] = useState("");
+  const [utmMedium, setUtmMedium] = useState("");
+  const [utmCampaign, setUtmCampaign] = useState("");
+  const [protectEnabled, setProtectEnabled] = useState(false);
+  const [linkPassword, setLinkPassword] = useState("");
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState("");
 
@@ -58,9 +109,9 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
 
   // Feedback
   const [copiedId, setCopiedId] = useState(null);
-  const [toast, setToast] = useState(null); // { message, tone: "success" | "error" }
+  const [toast, setToast] = useState(null);
 
-  // Inline edit state (no modal interruption)
+  // Inline edit state
   const [editingId, setEditingId] = useState(null);
   const [editTitle, setEditTitle] = useState("");
   const [editSlug, setEditSlug] = useState("");
@@ -69,19 +120,41 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
   const [editError, setEditError] = useState("");
 
   const [busyId, setBusyId] = useState(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const cleanShortBase = (shortBaseUrl || "https://s.sreupnjatim.com").replace(/\/$/, "");
   const shortHost = useMemo(() => formatShortHost(cleanShortBase), [cleanShortBase]);
 
+  const computedExpiryDate = useMemo(() => {
+    if (!hasExpiry) return null;
+    const d = new Date(
+      Number(expiryParts.year),
+      Number(expiryParts.month),
+      Number(expiryParts.day),
+      Number(expiryParts.hour),
+      Number(expiryParts.minute),
+      0,
+      0
+    );
+    return Number.isNaN(d.getTime()) ? null : d;
+  }, [hasExpiry, expiryParts]);
+
   useEffect(() => {
     function onKeyDown(e) {
       if (e.key === "Escape") {
+        if (createModalOpen) setCreateModalOpen(false);
         if (editingId) setEditingId(null);
         if (mobileNavOpen) setMobileNavOpen(false);
         return;
       }
       if (
         e.key === "/" &&
+        !createModalOpen &&
         document.activeElement?.tagName !== "INPUT" &&
         document.activeElement?.tagName !== "TEXTAREA"
       ) {
@@ -91,13 +164,27 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editingId, mobileNavOpen]);
+  }, [createModalOpen, editingId, mobileNavOpen]);
 
   function showToast(message, tone = "success") {
     setToast({ message, tone });
     setTimeout(() => {
       setToast((curr) => (curr?.message === message ? null : curr));
     }, 2600);
+  }
+
+  function resetCreateModal() {
+    setTargetUrl("");
+    setTitle("");
+    setCustomSlug("");
+    setHasExpiry(false);
+    setExpiryParts(getDefaultExpiryParts());
+    setUtmSource("");
+    setUtmMedium("");
+    setUtmCampaign("");
+    setProtectEnabled(false);
+    setLinkPassword("");
+    setFormError("");
   }
 
   const stats = useMemo(() => {
@@ -161,7 +248,11 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
     e.preventDefault();
     setFormError("");
     if (!targetUrl.trim()) {
-      setFormError("Masukkan URL tujuan terlebih dahulu.");
+      setFormError("Masukkan Long URL terlebih dahulu.");
+      return;
+    }
+    if (protectEnabled && !linkPassword.trim()) {
+      setFormError("Masukkan kata sandi untuk Protect Link.");
       return;
     }
 
@@ -172,8 +263,18 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           targetUrl: targetUrl.trim(),
-          customSlug: customSlug.trim() || undefined,
           title: title.trim() || undefined,
+          customSlug: customSlug.trim() || undefined,
+          expiresAt: hasExpiry && computedExpiryDate ? computedExpiryDate.toISOString() : null,
+          utm:
+            utmSource.trim() || utmMedium.trim() || utmCampaign.trim()
+              ? {
+                  source: utmSource.trim(),
+                  medium: utmMedium.trim(),
+                  campaign: utmCampaign.trim(),
+                }
+              : null,
+          password: protectEnabled ? linkPassword.trim() : null,
         }),
       });
       const data = await res.json();
@@ -183,9 +284,8 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
       }
 
       setLinks((prev) => [data.link, ...prev]);
-      setTargetUrl("");
-      setCustomSlug("");
-      setTitle("");
+      setCreateModalOpen(false);
+      resetCreateModal();
       await handleCopy(`${cleanShortBase}/${data.link.slug}`, data.link.id);
     } catch {
       setFormError("Terjadi kesalahan jaringan saat membuat shortlink.");
@@ -316,6 +416,10 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
     },
   ];
 
+  const isAdmin = session.accountType === "ADMIN";
+  const currentYear = new Date().getFullYear();
+  const years = Array.from({ length: 6 }, (_, i) => currentYear + i);
+
   return (
     <div className="min-h-[100dvh] bg-[#f6f7f6] text-[#0f1f19] flex">
       {/* Mobile Sidebar Backdrop */}
@@ -328,14 +432,13 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
         />
       )}
 
-      {/* Left Sidebar (Restrained neutral layer) */}
+      {/* Left Sidebar */}
       <aside
         className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#fafbfa] border-r border-[#e3e7e4] flex flex-col justify-between transition-transform duration-150 lg:static lg:translate-x-0 ${
           mobileNavOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
         <div className="p-5 space-y-6">
-          {/* Brand */}
           <div className="flex items-center gap-3 px-1">
             <div className="w-9 h-9 rounded-[8px] bg-[#065f46] text-white flex items-center justify-center font-bold text-sm tracking-tight">
               s.
@@ -348,7 +451,18 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
             </div>
           </div>
 
-          {/* Navigation */}
+          <button
+            type="button"
+            onClick={() => {
+              resetCreateModal();
+              setCreateModalOpen(true);
+              setMobileNavOpen(false);
+            }}
+            className="w-full min-h-[44px] rounded-[8px] bg-[#065f46] hover:bg-[#047857] text-white text-sm font-semibold transition-colors"
+          >
+            + Create Link
+          </button>
+
           <nav aria-label="Menu utama" className="space-y-1">
             {navItems.map((item) => {
               const active = activeTab === item.id;
@@ -380,6 +494,26 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                 </button>
               );
             })}
+
+            {isAdmin && (
+              <Link
+                href="/admin"
+                className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-[8px] text-sm text-[#4c5e56] font-medium hover:bg-[#eff2f0] hover:text-[#0f1f19] transition-colors"
+              >
+                <span className="flex items-center gap-2.5">
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth={1.75}
+                      d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
+                    />
+                  </svg>
+                  Admin Log
+                </span>
+                <span className="text-[11px] font-semibold text-[#065f46]">ADMIN</span>
+              </Link>
+            )}
           </nav>
         </div>
 
@@ -413,7 +547,6 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Header */}
         <header className="h-16 bg-white border-b border-[#e3e7e4] px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-3">
             <button
@@ -423,12 +556,7 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
               className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[8px] border border-[#e3e7e4] text-[#0f1f19] hover:bg-[#f6f7f6]"
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={1.75}
-                  d="M4 6h16M4 12h16M4 18h16"
-                />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M4 6h16M4 12h16M4 18h16" />
               </svg>
             </button>
             <h1 className="text-lg font-semibold tracking-tight text-[#0f1f19]">
@@ -438,22 +566,25 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
             </h1>
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-[#4c5e56]">
-            <span className="hidden md:inline">
-              Tekan{" "}
-              <kbd className="px-1.5 py-0.5 rounded-[4px] border border-[#d6dfd9] bg-[#f6f7f6] font-mono text-[11px] text-[#0f1f19]">
-                /
-              </kbd>{" "}
-              untuk mencari
-            </span>
-            <span className="font-mono text-xs font-medium text-[#065f46] px-2.5 py-1 rounded-[6px] bg-[#ecfdf5] border border-[#bbf7d0]">
+          <div className="flex items-center gap-3">
+            <span className="hidden md:inline font-mono text-xs font-medium text-[#065f46] px-2.5 py-1 rounded-[6px] bg-[#ecfdf5] border border-[#bbf7d0]">
               {shortHost}
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                resetCreateModal();
+                setCreateModalOpen(true);
+              }}
+              className="min-h-[40px] px-4 py-2 rounded-[8px] bg-[#065f46] hover:bg-[#047857] text-white text-xs sm:text-sm font-semibold transition-colors"
+            >
+              + Create Link
+            </button>
           </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-8 max-w-5xl w-full mx-auto space-y-6">
-          {/* Compact Inline Summary Strip (replaces generic 4-card hero-metric template) */}
+          {/* Compact Inline Summary Strip */}
           {(activeTab === "links" || activeTab === "analytics") && (
             <section
               aria-label="Ringkasan statistik"
@@ -489,105 +620,9 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
             </section>
           )}
 
-          {/* Focused URL Composer */}
-          {activeTab === "links" && (
-            <section
-              aria-labelledby="composer-heading"
-              className="bg-white rounded-[12px] border border-[#d6dfd9] p-5 sm:p-6 shadow-[0_2px_10px_rgba(15,31,25,0.04)] space-y-4"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
-                <h2 id="composer-heading" className="text-base font-semibold text-[#0f1f19]">
-                  Buat Shortlink Baru
-                </h2>
-                <span className="text-xs text-[#4c5e56]">
-                  Output menggunakan domain{" "}
-                  <span className="font-mono font-medium text-[#065f46]">{shortHost}</span>
-                </span>
-              </div>
-
-              <form onSubmit={handleCreate} className="space-y-3">
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-                  <div className="lg:col-span-6">
-                    <label htmlFor="target-url" className="block text-xs font-medium text-[#35473f] mb-1">
-                      URL Tujuan
-                    </label>
-                    <input
-                      id="target-url"
-                      type="text"
-                      value={targetUrl}
-                      onChange={(e) => setTargetUrl(e.target.value)}
-                      placeholder="https://docs.google.com/forms/..."
-                      className="w-full h-11 px-3.5 rounded-[8px] border border-[#cfd8d3] bg-white text-sm text-[#0f1f19] placeholder:text-[#6e8077] focus:border-[#065f46] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="lg:col-span-4">
-                    <label htmlFor="custom-slug" className="block text-xs font-medium text-[#35473f] mb-1">
-                      Slug Kustom (opsional)
-                    </label>
-                    <div className="flex items-center h-11 rounded-[8px] border border-[#cfd8d3] bg-white overflow-hidden focus-within:border-[#065f46]">
-                      <span className="px-2.5 h-full flex items-center bg-[#f6f7f6] border-r border-[#e3e7e4] font-mono text-xs text-[#4c5e56] shrink-0">
-                        {shortHost}/
-                      </span>
-                      <input
-                        id="custom-slug"
-                        type="text"
-                        value={customSlug}
-                        onChange={(e) => setCustomSlug(e.target.value)}
-                        placeholder="oprec-2026"
-                        className="w-full h-full px-2.5 bg-transparent font-mono text-sm text-[#0f1f19] placeholder:text-[#6e8077] focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setCustomSlug(randomSlugSuggestion())}
-                        className="px-2.5 h-full text-xs font-medium text-[#065f46] hover:bg-[#ecfdf5] border-l border-[#e3e7e4] transition-colors shrink-0"
-                      >
-                        Acak
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="lg:col-span-2 flex items-end">
-                    <button
-                      type="submit"
-                      disabled={creating}
-                      className="w-full h-11 rounded-[8px] bg-[#065f46] hover:bg-[#047857] disabled:opacity-60 text-white text-sm font-semibold transition-colors"
-                    >
-                      {creating ? "Menyimpan..." : "Shorten"}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="link-title" className="sr-only">
-                    Judul atau label tautan
-                  </label>
-                  <input
-                    id="link-title"
-                    type="text"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Label atau judul catatan (opsional, misal: Formulir Oprec SRE 2026)"
-                    className="w-full h-10 px-3.5 rounded-[8px] border border-[#e3e7e4] bg-[#fafbfa] text-sm text-[#0f1f19] placeholder:text-[#6e8077] focus:bg-white focus:border-[#065f46] focus:outline-none"
-                  />
-                </div>
-              </form>
-
-              {formError && (
-                <div
-                  role="alert"
-                  className="px-3.5 py-2.5 rounded-[8px] bg-[#fef2f2] border border-[#fecaca] text-[#991b1b] text-xs font-medium"
-                >
-                  {formError}
-                </div>
-              )}
-            </section>
-          )}
-
           {/* Links Directory */}
           {activeTab === "links" && (
             <section aria-label="Daftar shortlink" className="space-y-3">
-              {/* Filter, Search & Sort Toolbar */}
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="relative flex-1 max-w-md">
                   <label htmlFor="search-links" className="sr-only">
@@ -656,9 +691,8 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                 </div>
               </div>
 
-              {/* List Container */}
               {filteredLinks.length === 0 ? (
-                <div className="bg-white rounded-[12px] border border-dashed border-[#cfd8d3] p-10 text-center space-y-1.5">
+                <div className="bg-white rounded-[12px] border border-dashed border-[#cfd8d3] p-10 text-center space-y-3">
                   <div className="text-sm font-semibold text-[#0f1f19]">
                     {links.length === 0
                       ? "Belum ada shortlink yang dibuat"
@@ -666,9 +700,21 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                   </div>
                   <p className="text-xs text-[#4c5e56]">
                     {links.length === 0
-                      ? "Tempel URL tujuan pada formulir di atas lalu klik Shorten untuk membuat tautan pertama."
+                      ? "Klik tombol + Create Link untuk membuat tautan singkat dengan opsi masa berlaku, UTM, dan kata sandi."
                       : "Ubah kata kunci pencarian atau pilih filter status lain."}
                   </p>
+                  {links.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetCreateModal();
+                        setCreateModalOpen(true);
+                      }}
+                      className="min-h-[40px] px-4 py-2 rounded-[8px] bg-[#065f46] hover:bg-[#047857] text-white text-xs font-semibold"
+                    >
+                      + Create Link
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="bg-white rounded-[12px] border border-[#e3e7e4] divide-y divide-[#e3e7e4]">
@@ -678,6 +724,8 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                     const isCopied = copiedId === link.id;
                     const isBusy = busyId === link.id;
                     const isEditing = editingId === link.id;
+                    const expired =
+                      Boolean(link.expiresAt) && new Date(link.expiresAt).getTime() <= nowMs;
 
                     return (
                       <article key={link.id} className="p-4 sm:p-5 transition-colors hover:bg-[#fafbfa]">
@@ -778,13 +826,23 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                                   </h3>
                                   <span
                                     className={`px-2 py-0.5 rounded-[5px] text-[11px] font-semibold ${
-                                      link.isActive
+                                      link.isActive && !expired
                                         ? "bg-[#ecfdf5] text-[#065f46]"
                                         : "bg-[#f1f4f2] text-[#4c5e56]"
                                     }`}
                                   >
-                                    {link.isActive ? "Aktif" : "Nonaktif"}
+                                    {expired ? "Kedaluwarsa" : link.isActive ? "Aktif" : "Nonaktif"}
                                   </span>
+                                  {link.isProtected && (
+                                    <span className="px-2 py-0.5 rounded-[5px] bg-[#fefce8] text-[#854d0e] text-[11px] font-semibold">
+                                      Terproteksi
+                                    </span>
+                                  )}
+                                  {link.utm && (
+                                    <span className="px-2 py-0.5 rounded-[5px] bg-[#eff6ff] text-[#1e40af] text-[11px] font-semibold">
+                                      UTM{link.utm.campaign ? `: ${link.utm.campaign}` : ""}
+                                    </span>
+                                  )}
                                 </div>
 
                                 <div className="flex items-center gap-2 flex-wrap">
@@ -820,14 +878,16 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                                   </a>
                                 </div>
 
-                                <div className="text-xs text-[#63756d] tabular-nums">
-                                  {formatDate(link.createdAt)}
-                                  {link.createdBy?.name ? ` · ${link.createdBy.name}` : ""}
+                                <div className="text-xs text-[#63756d] tabular-nums flex flex-wrap gap-x-2">
+                                  <span>{formatDate(link.createdAt)}</span>
+                                  {link.createdBy?.name && <span>· oleh {link.createdBy.name}</span>}
+                                  {link.expiresAt && (
+                                    <span>· sampai {formatExpiry(link.expiresAt)}</span>
+                                  )}
                                 </div>
                               </div>
                             </div>
 
-                            {/* Actions */}
                             <div className="flex items-center gap-2 shrink-0 flex-wrap">
                               <span className="px-2.5 py-1.5 rounded-[7px] bg-[#f6f7f6] border border-[#e3e7e4] text-xs font-semibold tabular-nums text-[#0f1f19]">
                                 {link.clicks || 0} klik
@@ -976,6 +1036,377 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
           )}
         </main>
       </div>
+
+      {/* Create Link Modal */}
+      {createModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-link-title"
+          className="fixed inset-0 z-50 bg-[#0f1f19]/45 flex items-center justify-center p-4 overflow-y-auto"
+        >
+          <div className="w-full max-w-xl bg-white rounded-[14px] border border-[#e3e7e4] shadow-xl my-auto">
+            <div className="px-6 py-4 border-b border-[#e3e7e4] flex items-center justify-between">
+              <h2 id="create-link-title" className="text-base font-semibold text-[#0f1f19]">
+                Create Link
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(false)}
+                className="min-h-[36px] px-2.5 rounded-[6px] text-xs font-semibold text-[#4c5e56] hover:bg-[#f6f7f6]"
+              >
+                Tutup
+              </button>
+            </div>
+
+            <form onSubmit={handleCreate} className="p-6 space-y-5 max-h-[82dvh] overflow-y-auto">
+              {/* Long URL */}
+              <div className="space-y-1.5">
+                <label htmlFor="modal-long-url" className="block text-xs font-semibold text-[#35473f]">
+                  Long URL
+                </label>
+                <input
+                  id="modal-long-url"
+                  type="text"
+                  required
+                  value={targetUrl}
+                  onChange={(e) => setTargetUrl(e.target.value)}
+                  placeholder="https://docs.google.com/forms/..."
+                  className="w-full h-11 px-3.5 rounded-[8px] border border-[#cfd8d3] text-sm text-[#0f1f19] placeholder:text-[#6e8077] focus:border-[#065f46] focus:outline-none"
+                />
+              </div>
+
+              {/* Title (Optional) */}
+              <div className="space-y-1.5">
+                <label htmlFor="modal-title" className="block text-xs font-semibold text-[#35473f]">
+                  Title (Optional)
+                </label>
+                <input
+                  id="modal-title"
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Misal: Pendaftaran Oprec SRE 2026"
+                  className="w-full h-10 px-3.5 rounded-[8px] border border-[#cfd8d3] text-sm text-[#0f1f19] placeholder:text-[#6e8077] focus:border-[#065f46] focus:outline-none"
+                />
+              </div>
+
+              {/* Domain + Short URL */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-5 space-y-1.5">
+                  <label htmlFor="modal-domain" className="block text-xs font-semibold text-[#35473f]">
+                    Domain
+                  </label>
+                  <input
+                    id="modal-domain"
+                    type="text"
+                    readOnly
+                    value={shortHost}
+                    className="w-full h-10 px-3 rounded-[8px] border border-[#e3e7e4] bg-[#f6f7f6] font-mono text-xs font-medium text-[#35473f]"
+                  />
+                </div>
+
+                <div className="sm:col-span-7 space-y-1.5">
+                  <label htmlFor="modal-short-url" className="block text-xs font-semibold text-[#35473f]">
+                    Short URL (Optional)
+                  </label>
+                  <div className="flex items-center h-10 rounded-[8px] border border-[#cfd8d3] overflow-hidden focus-within:border-[#065f46]">
+                    <span className="px-2.5 h-full flex items-center bg-[#f6f7f6] border-r border-[#e3e7e4] font-mono text-xs text-[#4c5e56]">
+                      /
+                    </span>
+                    <input
+                      id="modal-short-url"
+                      type="text"
+                      value={customSlug}
+                      onChange={(e) => setCustomSlug(e.target.value)}
+                      placeholder="custom-slug"
+                      className="w-full h-full px-2.5 font-mono text-sm text-[#0f1f19] placeholder:text-[#6e8077] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setCustomSlug(randomSlugSuggestion())}
+                      className="px-2.5 h-full text-xs font-semibold text-[#065f46] hover:bg-[#ecfdf5] border-l border-[#e3e7e4]"
+                    >
+                      Acak
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Time-based link */}
+              <div className="rounded-[10px] border border-[#e3e7e4] bg-[#fafbfa] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-[#0f1f19]">
+                      Time-based link
+                    </div>
+                    <p className="text-[11px] text-[#4c5e56]">
+                      {hasExpiry
+                        ? "When it expires, it will no longer be accessible."
+                        : "No expiration set"}
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#065f46]">
+                    <input
+                      type="checkbox"
+                      checked={hasExpiry}
+                      onChange={(e) => setHasExpiry(e.target.checked)}
+                      className="w-4 h-4 accent-[#065f46]"
+                    />
+                    Set expiration
+                  </label>
+                </div>
+
+                {hasExpiry && (
+                  <div className="space-y-3 pt-2 border-t border-[#e3e7e4]">
+                    <div className="text-xs font-medium text-[#0f1f19]">
+                      Link will be accessible until:{" "}
+                      <strong className="font-mono text-[#065f46]">
+                        {computedExpiryDate ? formatExpiry(computedExpiryDate.toISOString()) : "-"}
+                      </strong>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label htmlFor="exp-day" className="block text-[11px] font-medium text-[#4c5e56] mb-1">
+                          Day
+                        </label>
+                        <select
+                          id="exp-day"
+                          value={expiryParts.day}
+                          onChange={(e) =>
+                            setExpiryParts((p) => ({ ...p, day: Number(e.target.value) }))
+                          }
+                          className="w-full h-9 px-2 rounded-[7px] border border-[#cfd8d3] bg-white text-xs text-[#0f1f19]"
+                        >
+                          {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
+                            <option key={d} value={d}>
+                              {d}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="exp-month" className="block text-[11px] font-medium text-[#4c5e56] mb-1">
+                          Month
+                        </label>
+                        <select
+                          id="exp-month"
+                          value={expiryParts.month}
+                          onChange={(e) =>
+                            setExpiryParts((p) => ({ ...p, month: Number(e.target.value) }))
+                          }
+                          className="w-full h-9 px-2 rounded-[7px] border border-[#cfd8d3] bg-white text-xs text-[#0f1f19]"
+                        >
+                          {MONTHS.map((m, idx) => (
+                            <option key={m} value={idx}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="exp-year" className="block text-[11px] font-medium text-[#4c5e56] mb-1">
+                          Year
+                        </label>
+                        <select
+                          id="exp-year"
+                          value={expiryParts.year}
+                          onChange={(e) =>
+                            setExpiryParts((p) => ({ ...p, year: Number(e.target.value) }))
+                          }
+                          className="w-full h-9 px-2 rounded-[7px] border border-[#cfd8d3] bg-white text-xs text-[#0f1f19]"
+                        >
+                          {years.map((y) => (
+                            <option key={y} value={y}>
+                              {y}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor="exp-hour" className="block text-[11px] font-medium text-[#4c5e56] mb-1">
+                          Hour
+                        </label>
+                        <select
+                          id="exp-hour"
+                          value={expiryParts.hour}
+                          onChange={(e) =>
+                            setExpiryParts((p) => ({ ...p, hour: Number(e.target.value) }))
+                          }
+                          className="w-full h-9 px-2 rounded-[7px] border border-[#cfd8d3] bg-white text-xs text-[#0f1f19]"
+                        >
+                          {Array.from({ length: 24 }, (_, i) => i).map((h) => (
+                            <option key={h} value={h}>
+                              {String(h).padStart(2, "0")}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="exp-minute" className="block text-[11px] font-medium text-[#4c5e56] mb-1">
+                          Minute
+                        </label>
+                        <select
+                          id="exp-minute"
+                          value={expiryParts.minute}
+                          onChange={(e) =>
+                            setExpiryParts((p) => ({ ...p, minute: Number(e.target.value) }))
+                          }
+                          className="w-full h-9 px-2 rounded-[7px] border border-[#cfd8d3] bg-white text-xs text-[#0f1f19]"
+                        >
+                          {Array.from({ length: 60 }, (_, i) => i).map((min) => (
+                            <option key={min} value={min}>
+                              {String(min).padStart(2, "0")}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] text-[#63756d]">
+                      *Date &amp; Time based on browser time.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* UTM Campaign Parameters */}
+              <div className="rounded-[10px] border border-[#e3e7e4] bg-[#fafbfa] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-[#0f1f19]">
+                    UTM Parameters (Campaign)
+                  </div>
+                  <a
+                    href="https://support.google.com/analytics/answer/1033863?hl=en&ref_topic=1032998#zippy=%2Cin-this-article"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] font-semibold text-[#065f46] hover:underline"
+                  >
+                    Learn More
+                  </a>
+                </div>
+                <p className="text-[11px] text-[#4c5e56]">
+                  UTM parameters make it easy for you to know where links and clicks are coming from.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label htmlFor="utm-source" className="block text-[11px] font-medium text-[#35473f] mb-1">
+                      Source
+                    </label>
+                    <input
+                      id="utm-source"
+                      type="text"
+                      value={utmSource}
+                      onChange={(e) => setUtmSource(e.target.value)}
+                      placeholder="instagram"
+                      className="w-full h-9 px-2.5 rounded-[7px] border border-[#cfd8d3] bg-white text-xs text-[#0f1f19]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="utm-medium" className="block text-[11px] font-medium text-[#35473f] mb-1">
+                      Medium
+                    </label>
+                    <input
+                      id="utm-medium"
+                      type="text"
+                      value={utmMedium}
+                      onChange={(e) => setUtmMedium(e.target.value)}
+                      placeholder="social"
+                      className="w-full h-9 px-2.5 rounded-[7px] border border-[#cfd8d3] bg-white text-xs text-[#0f1f19]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="utm-campaign" className="block text-[11px] font-medium text-[#35473f] mb-1">
+                      Campaign
+                    </label>
+                    <input
+                      id="utm-campaign"
+                      type="text"
+                      value={utmCampaign}
+                      onChange={(e) => setUtmCampaign(e.target.value)}
+                      placeholder="oprec_2026"
+                      className="w-full h-9 px-2.5 rounded-[7px] border border-[#cfd8d3] bg-white text-xs text-[#0f1f19]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Protect Link */}
+              <div className="rounded-[10px] border border-[#e3e7e4] bg-[#fafbfa] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-[#0f1f19]">
+                      Protect Link
+                    </div>
+                    <p className="text-[11px] text-[#4c5e56]">
+                      Pengunjung harus memasukkan kata sandi sebelum diarahkan ke URL tujuan.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#065f46]">
+                    <input
+                      type="checkbox"
+                      checked={protectEnabled}
+                      onChange={(e) => setProtectEnabled(e.target.checked)}
+                      className="w-4 h-4 accent-[#065f46]"
+                    />
+                    Aktifkan
+                  </label>
+                </div>
+
+                {protectEnabled && (
+                  <div>
+                    <label htmlFor="link-password" className="block text-[11px] font-medium text-[#35473f] mb-1">
+                      Kata Sandi Tautan
+                    </label>
+                    <input
+                      id="link-password"
+                      type="password"
+                      value={linkPassword}
+                      onChange={(e) => setLinkPassword(e.target.value)}
+                      placeholder="Masukkan kata sandi"
+                      className="w-full h-9 px-3 rounded-[7px] border border-[#cfd8d3] bg-white text-xs text-[#0f1f19]"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {formError && (
+                <div
+                  role="alert"
+                  className="px-3.5 py-2.5 rounded-[8px] bg-[#fef2f2] border border-[#fecaca] text-[#991b1b] text-xs font-medium"
+                >
+                  {formError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#e3e7e4]">
+                <button
+                  type="button"
+                  onClick={() => setCreateModalOpen(false)}
+                  className="min-h-[40px] px-4 py-2 rounded-[8px] border border-[#e3e7e4] bg-white text-xs font-semibold text-[#35473f] hover:bg-[#f6f7f6]"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="min-h-[40px] px-5 py-2 rounded-[8px] bg-[#065f46] hover:bg-[#047857] text-white text-xs font-semibold disabled:opacity-60"
+                >
+                  {creating ? "Menyimpan..." : "Create Link"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Floating Toast */}
       {toast && (
