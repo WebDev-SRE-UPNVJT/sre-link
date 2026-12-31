@@ -82,7 +82,7 @@ function renderPasswordHtml({ slug, title, error }) {
   });
 }
 
-export async function GET(_request, context) {
+export async function GET(request, context) {
   const { slug } = await context.params;
   const link = await getRawLinkBySlug(slug);
 
@@ -108,7 +108,7 @@ export async function GET(_request, context) {
     return renderPasswordHtml({ slug: link.slug, title: link.title });
   }
 
-  await recordClick(slug);
+  await recordClick(slug, request);
   return NextResponse.redirect(buildDestinationUrl(link), 307);
 }
 
@@ -150,6 +150,6 @@ export async function POST(request, context) {
     });
   }
 
-  await recordClick(slug);
+  await recordClick(slug, request);
   return NextResponse.redirect(buildDestinationUrl(link), 303);
 }

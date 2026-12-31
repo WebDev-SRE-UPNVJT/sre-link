@@ -392,17 +392,90 @@ export async function deleteLink(id, actor) {
   return { ok: true };
 }
 
-export async function recordClick(slug) {
+function parseUserAgent(uaRaw) {
+  const ua = String(uaRaw || "");
+  if (!ua) {
+    return { device: "Lainnya", browser: "Lainnya", os: "Lainnya" };
+  }
+
+  let device = "Desktop";
+  if (/bot|crawl|spider|slurp|facebookexternalhit|whatsapp/i.test(ua)) {
+    device = "Bot/Preview";
+  } else if (/ipad|tablet|playbook|silk/i.test(ua) || (/android/i.test(ua) && !/mobile/i.test(ua))) {
+    device = "Tablet";
+  } else if (/mobile|iphone|ipod|android.*mobile|iemobile|opera mini/i.test(ua)) {
+    device = "Mobile";
+  }
+
+  let browser = "Lainnya";
+  if (/edg\//i.test(ua)) browser = "Edge";
+  else if (/opr\/|opera/i.test(ua)) browser = "Opera";
+  else if (/chrome|crios/i.test(ua) && !/edg\//i.test(ua)) browser = "Chrome";
+  else if (/firefox|fxios/i.test(ua)) browser = "Firefox";
+  else if (/safari/i.test(ua) && !/chrome|crios/i.test(ua)) browser = "Safari";
+
+  let os = "Lainnya";
+  if (/iphone|ipad|ipod/i.test(ua)) os = "iOS";
+  else if (/android/i.test(ua)) os = "Android";
+  else if (/windows/i.test(ua)) os = "Windows";
+  else if (/mac os x|macintosh/i.test(ua)) os = "macOS";
+  else if (/linux/i.test(ua)) os = "Linux";
+
+  return { device, browser, os };
+}
+
+function parseReferrer(refererRaw) {
+  const raw = String(refererRaw || "").trim();
+  if (!raw) return "Direct";
+  try {
+    return new URL(raw).hostname.replace(/^www\./, "") || "Direct";
+  } catch {
+    return "Direct";
+  }
+}
+
+export async function recordClick(slug, request) {
   const target = String(slug || "").trim().toLowerCase();
   if (!target) return null;
   const links = await readJsonArray(LINKS_FILE);
   const idx = links.findIndex((item) => item.slug.toLowerCase() === target);
   if (idx === -1) return null;
 
+  const nowIso = new Date().toISOString();
+  const dayKey = nowIso.slice(0, 10);
+  const { device, browser, os } = parseUserAgent(request?.headers?.get("user-agent"));
+  const referrer = parseReferrer(request?.headers?.get("referer"));
+
+  const prevAnalytics = links[idx].analytics || {};
+  const daily = { ...(prevAnalytics.daily || {}) };
+  const devices = { ...(prevAnalytics.devices || {}) };
+  const browsers = { ...(prevAnalytics.browsers || {}) };
+  const osMap = { ...(prevAnalytics.os || {}) };
+  const referrers = { ...(prevAnalytics.referrers || {}) };
+
+  daily[dayKey] = (daily[dayKey] || 0) + 1;
+  devices[device] = (devices[device] || 0) + 1;
+  browsers[browser] = (browsers[browser] || 0) + 1;
+  osMap[os] = (osMap[os] || 0) + 1;
+  referrers[referrer] = (referrers[referrer] || 0) + 1;
+
+  const recentClicks = [
+    { at: nowIso, device, browser, os, referrer },
+    ...(Array.isArray(prevAnalytics.recentClicks) ? prevAnalytics.recentClicks : []),
+  ].slice(0, 20);
+
   links[idx] = {
     ...links[idx],
     clicks: (links[idx].clicks || 0) + 1,
-    lastClickedAt: new Date().toISOString(),
+    lastClickedAt: nowIso,
+    analytics: {
+      daily,
+      devices,
+      browsers,
+      os: osMap,
+      referrers,
+      recentClicks,
+    },
   };
   await writeJsonArray(LINKS_FILE, links);
   return sanitizeLink(links[idx]);
