@@ -32,7 +32,7 @@ function formatDate(iso) {
 }
 
 function randomSlugSuggestion() {
-  const words = ["sre", "event", "oprec", "link", "info", "daftar", "materi"];
+  const words = ["sre", "event", "oprec", "info", "daftar", "materi"];
   const prefix = words[Math.floor(Math.random() * words.length)];
   const suffix = Math.random().toString(36).slice(2, 6);
   return `${prefix}-${suffix}`;
@@ -43,7 +43,7 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
   const [activeTab, setActiveTab] = useState("links"); // "links" | "analytics" | "domains"
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  // Quick shorten form state
+  // Composer state
   const [targetUrl, setTargetUrl] = useState("");
   const [customSlug, setCustomSlug] = useState("");
   const [title, setTitle] = useState("");
@@ -56,12 +56,12 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
   const [sortBy, setSortBy] = useState("newest"); // "newest" | "clicks" | "title"
   const searchInputRef = useRef(null);
 
-  // Feedback states
+  // Feedback
   const [copiedId, setCopiedId] = useState(null);
   const [toast, setToast] = useState(null); // { message, tone: "success" | "error" }
 
-  // Edit modal
-  const [editingLink, setEditingLink] = useState(null);
+  // Inline edit state (no modal interruption)
+  const [editingId, setEditingId] = useState(null);
   const [editTitle, setEditTitle] = useState("");
   const [editSlug, setEditSlug] = useState("");
   const [editTargetUrl, setEditTargetUrl] = useState("");
@@ -75,6 +75,11 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
 
   useEffect(() => {
     function onKeyDown(e) {
+      if (e.key === "Escape") {
+        if (editingId) setEditingId(null);
+        if (mobileNavOpen) setMobileNavOpen(false);
+        return;
+      }
       if (
         e.key === "/" &&
         document.activeElement?.tagName !== "INPUT" &&
@@ -86,7 +91,7 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [editingId, mobileNavOpen]);
 
   function showToast(message, tone = "success") {
     setToast({ message, tone });
@@ -116,7 +121,7 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
     return Array.from(counts.entries())
       .map(([domain, count]) => ({ domain, count }))
       .sort((a, b) => b.count - a.count)
-      .slice(0, 5);
+      .slice(0, 6);
   }, [links]);
 
   const filteredLinks = useMemo(() => {
@@ -218,6 +223,7 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
       const res = await fetch(`/api/links/${link.id}`, { method: "DELETE" });
       if (res.ok) {
         setLinks((prev) => prev.filter((item) => item.id !== link.id));
+        if (editingId === link.id) setEditingId(null);
         showToast(`Shortlink /${link.slug} dihapus`);
       }
     } finally {
@@ -225,21 +231,20 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
     }
   }
 
-  function openEditModal(link) {
-    setEditingLink(link);
+  function startInlineEdit(link) {
+    setEditingId(link.id);
     setEditTitle(link.title || "");
     setEditSlug(link.slug);
     setEditTargetUrl(link.targetUrl);
     setEditError("");
   }
 
-  async function handleSaveEdit(e) {
+  async function handleSaveEdit(e, id) {
     e.preventDefault();
-    if (!editingLink) return;
     setSavingEdit(true);
     setEditError("");
     try {
-      const res = await fetch(`/api/links/${editingLink.id}`, {
+      const res = await fetch(`/api/links/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -253,8 +258,8 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
         setEditError(data?.error || "Gagal memperbarui shortlink.");
         return;
       }
-      setLinks((prev) => prev.map((item) => (item.id === editingLink.id ? data.link : item)));
-      setEditingLink(null);
+      setLinks((prev) => prev.map((item) => (item.id === id ? data.link : item)));
+      setEditingId(null);
       showToast(`Perubahan /${data.link.slug} disimpan`);
     } catch {
       setEditError("Terjadi kesalahan jaringan saat menyimpan.");
@@ -266,14 +271,14 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
   const navItems = [
     {
       id: "links",
-      label: "Links",
+      label: "Tautan",
       count: stats.totalLinks,
       icon: (
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
           <path
             strokeLinecap="round"
             strokeLinejoin="round"
-            strokeWidth={2}
+            strokeWidth={1.75}
             d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
           />
         </svg>
@@ -281,14 +286,14 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
     },
     {
       id: "analytics",
-      label: "Analytics",
+      label: "Analitik",
       count: stats.totalClicks,
       icon: (
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
           <path
             strokeLinecap="round"
             strokeLinejoin="round"
-            strokeWidth={2}
+            strokeWidth={1.75}
             d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"
           />
         </svg>
@@ -296,14 +301,14 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
     },
     {
       id: "domains",
-      label: "Domains",
+      label: "Domain",
       count: 2,
       icon: (
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
           <path
             strokeLinecap="round"
             strokeLinejoin="round"
-            strokeWidth={2}
+            strokeWidth={1.75}
             d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9"
           />
         </svg>
@@ -312,41 +317,39 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
   ];
 
   return (
-    <div className="min-h-[100dvh] bg-[#f3f7f5] text-[#0b231b] flex">
+    <div className="min-h-[100dvh] bg-[#f6f7f6] text-[#0f1f19] flex">
       {/* Mobile Sidebar Backdrop */}
       {mobileNavOpen && (
         <button
           type="button"
           aria-label="Tutup menu"
           onClick={() => setMobileNavOpen(false)}
-          className="fixed inset-0 z-30 bg-black/45 backdrop-blur-[1px] lg:hidden"
+          className="fixed inset-0 z-30 bg-[#0f1f19]/40 lg:hidden"
         />
       )}
 
-      {/* Left Sidebar (s.id style) */}
+      {/* Left Sidebar (Restrained neutral layer) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-white border-r border-[#e2eae5] flex flex-col justify-between transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#fafbfa] border-r border-[#e3e7e4] flex flex-col justify-between transition-transform duration-150 lg:static lg:translate-x-0 ${
           mobileNavOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
         <div className="p-5 space-y-6">
           {/* Brand */}
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-[12px] bg-gradient-to-br from-[#064e3b] to-[#059669] text-white flex items-center justify-center font-extrabold text-base tracking-tight shadow-sm">
+          <div className="flex items-center gap-3 px-1">
+            <div className="w-9 h-9 rounded-[8px] bg-[#065f46] text-white flex items-center justify-center font-bold text-sm tracking-tight">
               s.
             </div>
             <div>
-              <div className="font-bold text-[15px] leading-tight text-[#06241a]">
+              <div className="font-semibold text-[15px] leading-tight text-[#0f1f19]">
                 SRE Link
               </div>
-              <div className="text-[11px] font-semibold text-[#059669]">
-                UPN Veteran Jatim
-              </div>
+              <div className="text-xs text-[#4c5e56]">UPN Veteran Jatim</div>
             </div>
           </div>
 
           {/* Navigation */}
-          <nav className="space-y-1.5">
+          <nav aria-label="Menu utama" className="space-y-1">
             {navItems.map((item) => {
               const active = activeTab === item.id;
               return (
@@ -357,10 +360,10 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                     setActiveTab(item.id);
                     setMobileNavOpen(false);
                   }}
-                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-[11px] text-sm font-medium transition-all cursor-pointer ${
+                  className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-[8px] text-sm transition-colors ${
                     active
-                      ? "bg-[#ecfdf5] text-[#065f46] font-semibold shadow-2xs ring-1 ring-[#a7f3d0]"
-                      : "text-[#4b6358] hover:bg-[#f6faf8] hover:text-[#06241a]"
+                      ? "bg-white text-[#065f46] font-semibold border border-[#d6dfd9]"
+                      : "text-[#4c5e56] font-medium hover:bg-[#eff2f0] hover:text-[#0f1f19]"
                   }`}
                 >
                   <span className="flex items-center gap-2.5">
@@ -368,10 +371,8 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                     {item.label}
                   </span>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                      active
-                        ? "bg-[#d1fae5] text-[#065f46]"
-                        : "bg-[#edf2ef] text-[#4b6358]"
+                    className={`tabular-nums text-xs font-medium ${
+                      active ? "text-[#065f46]" : "text-[#63756d]"
                     }`}
                   >
                     {item.count}
@@ -380,42 +381,29 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
               );
             })}
           </nav>
-
-          {/* Shortcut tip card */}
-          <div className="p-3.5 rounded-[12px] bg-[#f7faf8] border border-[#e3ece7] space-y-1">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#059669]">
-              Domain Aktif
-            </div>
-            <div className="text-xs font-semibold text-[#06241a] truncate">
-              {shortHost}
-            </div>
-            <p className="text-[11px] text-[#567064] leading-relaxed">
-              Semua tautan baru otomatis diarahkan ke domain pendek SRE.
-            </p>
-          </div>
         </div>
 
         {/* User Profile Footer */}
-        <div className="p-4 border-t border-[#e2eae5] bg-[#fafcfb] space-y-3">
+        <div className="p-4 border-t border-[#e3e7e4] space-y-3">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#064e3b] to-[#10b981] text-white flex items-center justify-center text-xs font-bold shrink-0">
+            <div className="w-9 h-9 rounded-full bg-[#e3ece7] text-[#065f46] flex items-center justify-center text-xs font-bold shrink-0">
               {(session.name || "U").slice(0, 2).toUpperCase()}
             </div>
             <div className="min-w-0">
-              <div className="text-sm font-semibold text-[#06241a] truncate">
+              <div className="text-sm font-semibold text-[#0f1f19] truncate">
                 {session.name}
               </div>
-              <div className="text-xs text-[#567064] truncate">{session.email}</div>
+              <div className="text-xs text-[#4c5e56] truncate">{session.email}</div>
             </div>
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <span className="px-2 py-0.5 rounded-[6px] bg-[#ecfdf5] border border-[#a7f3d0] text-[#065f46] text-[10px] font-bold uppercase tracking-wide">
+            <span className="px-2 py-0.5 rounded-[5px] bg-[#edf2ef] text-[#35473f] text-[11px] font-semibold uppercase tracking-wide">
               {session.accountType}
             </span>
             <a
               href="/api/auth/logout"
-              className="px-3 py-1.5 rounded-[8px] border border-[#fecaca] bg-[#fef2f2] hover:bg-[#fee2e2] text-[#991b1b] text-xs font-semibold transition-colors"
+              className="min-h-[36px] inline-flex items-center px-3 py-1.5 rounded-[7px] border border-[#e3e7e4] bg-white hover:bg-[#fef2f2] hover:border-[#fecaca] hover:text-[#991b1b] text-[#4c5e56] text-xs font-semibold transition-colors"
             >
               Keluar
             </a>
@@ -423,232 +411,215 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
         </div>
       </aside>
 
-      {/* Main Content Area */}
+      {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar */}
-        <header className="h-16 bg-white/90 backdrop-blur-md border-b border-[#e2eae5] px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
+        {/* Top Header */}
+        <header className="h-16 bg-white border-b border-[#e3e7e4] px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Buka menu"
-              className="lg:hidden p-2 rounded-[8px] border border-[#dce7e1] text-[#06241a] hover:bg-[#f4f7f5]"
+              className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[8px] border border-[#e3e7e4] text-[#0f1f19] hover:bg-[#f6f7f6]"
             >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  strokeWidth={2}
+                  strokeWidth={1.75}
                   d="M4 6h16M4 12h16M4 18h16"
                 />
               </svg>
             </button>
-            <div>
-              <h1 className="text-lg font-bold tracking-tight text-[#06241a]">
-                {activeTab === "links" && "Manajemen Shortlink"}
-                {activeTab === "analytics" && "Analitik Performa"}
-                {activeTab === "domains" && "Konfigurasi Domain"}
-              </h1>
-            </div>
+            <h1 className="text-lg font-semibold tracking-tight text-[#0f1f19]">
+              {activeTab === "links" && "Manajemen Shortlink"}
+              {activeTab === "analytics" && "Analitik Tautan"}
+              {activeTab === "domains" && "Domain Terhubung"}
+            </h1>
           </div>
 
-          <div className="flex items-center gap-2.5 text-xs">
-            <span className="hidden md:inline text-[#567064]">
-              Tekan <kbd className="px-1.5 py-0.5 rounded bg-[#edf2ef] font-mono text-[11px]">/</kbd> untuk cari
+          <div className="flex items-center gap-3 text-xs text-[#4c5e56]">
+            <span className="hidden md:inline">
+              Tekan{" "}
+              <kbd className="px-1.5 py-0.5 rounded-[4px] border border-[#d6dfd9] bg-[#f6f7f6] font-mono text-[11px] text-[#0f1f19]">
+                /
+              </kbd>{" "}
+              untuk mencari
             </span>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#ecfdf5] border border-[#a7f3d0] text-[#065f46] font-semibold">
-              <span className="w-2 h-2 rounded-full bg-[#10b981]" />
+            <span className="font-mono text-xs font-medium text-[#065f46] px-2.5 py-1 rounded-[6px] bg-[#ecfdf5] border border-[#bbf7d0]">
               {shortHost}
             </span>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-8 max-w-6xl w-full mx-auto space-y-6">
-          {/* Hero Quick Shorten Card */}
-          {activeTab === "links" && (
-            <section className="relative overflow-hidden rounded-[20px] bg-gradient-to-br from-[#042f24] via-[#064e3b] to-[#047857] text-white p-5 sm:p-7 shadow-lg">
-              <div className="pointer-events-none absolute -right-16 -top-16 w-56 h-56 rounded-full bg-white/10 blur-2xl" />
-              <div className="relative space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                  <div>
-                    <h2 className="text-lg sm:text-xl font-bold tracking-tight">
-                      Perpendek Tautan Baru
-                    </h2>
-                    <p className="text-xs sm:text-sm text-emerald-100/85">
-                      Buat tautan singkat resmi SRE UPNVJT dalam hitungan detik.
-                    </p>
-                  </div>
-                  <span className="self-start sm:self-auto px-3 py-1 rounded-full bg-white/15 border border-white/20 text-xs font-semibold backdrop-blur-xs">
-                    {shortHost}
-                  </span>
+        <main className="flex-1 p-4 sm:p-8 max-w-5xl w-full mx-auto space-y-6">
+          {/* Compact Inline Summary Strip (replaces generic 4-card hero-metric template) */}
+          {(activeTab === "links" || activeTab === "analytics") && (
+            <section
+              aria-label="Ringkasan statistik"
+              className="bg-white rounded-[12px] border border-[#e3e7e4] grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#e3e7e4]"
+            >
+              <div className="px-4 py-3.5">
+                <div className="text-xs text-[#4c5e56]">Total Tautan</div>
+                <div className="mt-1 text-xl font-semibold tabular-nums text-[#0f1f19]">
+                  {stats.totalLinks}
                 </div>
+              </div>
+              <div className="px-4 py-3.5">
+                <div className="text-xs text-[#4c5e56]">Total Klik</div>
+                <div className="mt-1 text-xl font-semibold tabular-nums text-[#065f46]">
+                  {stats.totalClicks}
+                </div>
+              </div>
+              <div className="px-4 py-3.5">
+                <div className="text-xs text-[#4c5e56]">Status Aktif</div>
+                <div className="mt-1 text-xl font-semibold tabular-nums text-[#0f1f19]">
+                  {stats.activeLinks}
+                </div>
+              </div>
+              <div className="px-4 py-3.5 min-w-0">
+                <div className="text-xs text-[#4c5e56]">Paling Banyak Diklik</div>
+                <div className="mt-1 text-sm font-semibold font-mono text-[#0f1f19] truncate">
+                  {stats.topLink ? `/${stats.topLink.slug}` : "-"}
+                </div>
+                <div className="text-xs text-[#4c5e56] tabular-nums">
+                  {stats.topLink ? `${stats.topLink.clicks || 0} klik` : "Belum ada data"}
+                </div>
+              </div>
+            </section>
+          )}
 
-                <form onSubmit={handleCreate} className="space-y-3">
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-                    <div className="lg:col-span-6">
-                      <label className="sr-only" htmlFor="target-url">
-                        URL Tujuan
-                      </label>
-                      <input
-                        id="target-url"
-                        type="text"
-                        value={targetUrl}
-                        onChange={(e) => setTargetUrl(e.target.value)}
-                        placeholder="Tempel URL panjang (contoh: https://docs.google.com/...)"
-                        className="w-full h-12 px-4 rounded-[12px] bg-white text-sm text-[#06241a] placeholder:text-[#6e8579] shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-300"
-                      />
-                    </div>
+          {/* Focused URL Composer */}
+          {activeTab === "links" && (
+            <section
+              aria-labelledby="composer-heading"
+              className="bg-white rounded-[12px] border border-[#d6dfd9] p-5 sm:p-6 shadow-[0_2px_10px_rgba(15,31,25,0.04)] space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
+                <h2 id="composer-heading" className="text-base font-semibold text-[#0f1f19]">
+                  Buat Shortlink Baru
+                </h2>
+                <span className="text-xs text-[#4c5e56]">
+                  Output menggunakan domain{" "}
+                  <span className="font-mono font-medium text-[#065f46]">{shortHost}</span>
+                </span>
+              </div>
 
-                    <div className="lg:col-span-4 flex items-center h-12 rounded-[12px] bg-white overflow-hidden shadow-xs focus-within:ring-2 focus-within:ring-emerald-300">
-                      <span className="px-3 h-full flex items-center bg-[#ecfdf5] border-r border-[#d1fae5] text-xs font-semibold text-[#065f46] shrink-0">
+              <form onSubmit={handleCreate} className="space-y-3">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                  <div className="lg:col-span-6">
+                    <label htmlFor="target-url" className="block text-xs font-medium text-[#35473f] mb-1">
+                      URL Tujuan
+                    </label>
+                    <input
+                      id="target-url"
+                      type="text"
+                      value={targetUrl}
+                      onChange={(e) => setTargetUrl(e.target.value)}
+                      placeholder="https://docs.google.com/forms/..."
+                      className="w-full h-11 px-3.5 rounded-[8px] border border-[#cfd8d3] bg-white text-sm text-[#0f1f19] placeholder:text-[#6e8077] focus:border-[#065f46] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-4">
+                    <label htmlFor="custom-slug" className="block text-xs font-medium text-[#35473f] mb-1">
+                      Slug Kustom (opsional)
+                    </label>
+                    <div className="flex items-center h-11 rounded-[8px] border border-[#cfd8d3] bg-white overflow-hidden focus-within:border-[#065f46]">
+                      <span className="px-2.5 h-full flex items-center bg-[#f6f7f6] border-r border-[#e3e7e4] font-mono text-xs text-[#4c5e56] shrink-0">
                         {shortHost}/
                       </span>
                       <input
+                        id="custom-slug"
                         type="text"
                         value={customSlug}
                         onChange={(e) => setCustomSlug(e.target.value)}
-                        placeholder="custom-slug"
-                        className="w-full h-full px-3 bg-transparent text-sm text-[#06241a] placeholder:text-[#6e8579] focus:outline-none"
+                        placeholder="oprec-2026"
+                        className="w-full h-full px-2.5 bg-transparent font-mono text-sm text-[#0f1f19] placeholder:text-[#6e8077] focus:outline-none"
                       />
                       <button
                         type="button"
-                        title="Acak slug"
                         onClick={() => setCustomSlug(randomSlugSuggestion())}
-                        className="px-2.5 h-full text-[11px] font-semibold text-[#059669] hover:bg-[#ecfdf5] border-l border-[#edf2ef] transition-colors cursor-pointer shrink-0"
+                        className="px-2.5 h-full text-xs font-medium text-[#065f46] hover:bg-[#ecfdf5] border-l border-[#e3e7e4] transition-colors shrink-0"
                       >
                         Acak
                       </button>
                     </div>
-
-                    <div className="lg:col-span-2">
-                      <button
-                        type="submit"
-                        disabled={creating}
-                        className="w-full h-12 rounded-[12px] bg-[#10b981] hover:bg-[#34d399] disabled:opacity-60 text-[#042f24] text-sm font-bold shadow-sm transition-colors cursor-pointer"
-                      >
-                        {creating ? "Memproses..." : "Shorten"}
-                      </button>
-                    </div>
                   </div>
 
-                  <div>
-                    <input
-                      type="text"
-                      value={title}
-                      onChange={(e) => setTitle(e.target.value)}
-                      placeholder="Judul / label singkat (opsional, misal: Pendaftaran Oprec SRE 2026)"
-                      className="w-full h-10 px-4 rounded-[10px] bg-white/12 border border-white/20 text-xs sm:text-sm text-white placeholder:text-emerald-100/70 focus:outline-none focus:bg-white/18 focus:border-white/40"
-                    />
+                  <div className="lg:col-span-2 flex items-end">
+                    <button
+                      type="submit"
+                      disabled={creating}
+                      className="w-full h-11 rounded-[8px] bg-[#065f46] hover:bg-[#047857] disabled:opacity-60 text-white text-sm font-semibold transition-colors"
+                    >
+                      {creating ? "Menyimpan..." : "Shorten"}
+                    </button>
                   </div>
-                </form>
+                </div>
 
-                {formError && (
-                  <div
-                    role="alert"
-                    className="px-4 py-2.5 rounded-[10px] bg-red-500/20 border border-red-300/40 text-red-100 text-xs font-medium"
-                  >
-                    {formError}
-                  </div>
-                )}
-              </div>
+                <div>
+                  <label htmlFor="link-title" className="sr-only">
+                    Judul atau label tautan
+                  </label>
+                  <input
+                    id="link-title"
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="Label atau judul catatan (opsional, misal: Formulir Oprec SRE 2026)"
+                    className="w-full h-10 px-3.5 rounded-[8px] border border-[#e3e7e4] bg-[#fafbfa] text-sm text-[#0f1f19] placeholder:text-[#6e8077] focus:bg-white focus:border-[#065f46] focus:outline-none"
+                  />
+                </div>
+              </form>
+
+              {formError && (
+                <div
+                  role="alert"
+                  className="px-3.5 py-2.5 rounded-[8px] bg-[#fef2f2] border border-[#fecaca] text-[#991b1b] text-xs font-medium"
+                >
+                  {formError}
+                </div>
+              )}
             </section>
           )}
 
-          {/* Summary Stats Cards */}
-          {(activeTab === "links" || activeTab === "analytics") && (
-            <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-              <div className="bg-white rounded-[16px] border border-[#dce7e1] p-4 sm:p-5 flex items-start justify-between gap-3">
-                <div>
-                  <div className="text-xs font-medium text-[#567064]">Total Links</div>
-                  <div className="mt-1.5 text-2xl font-extrabold text-[#06241a]">
-                    {stats.totalLinks}
-                  </div>
-                </div>
-                <div className="w-9 h-9 rounded-[10px] bg-[#ecfdf5] text-[#059669] flex items-center justify-center shrink-0">
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101" />
-                  </svg>
-                </div>
-              </div>
-
-              <div className="bg-white rounded-[16px] border border-[#dce7e1] p-4 sm:p-5 flex items-start justify-between gap-3">
-                <div>
-                  <div className="text-xs font-medium text-[#567064]">Total Klik</div>
-                  <div className="mt-1.5 text-2xl font-extrabold text-[#059669]">
-                    {stats.totalClicks}
-                  </div>
-                </div>
-                <div className="w-9 h-9 rounded-[10px] bg-[#ecfdf5] text-[#059669] flex items-center justify-center shrink-0">
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 15l-2 5L9 9l11 4-5 2zm0 0l5 5" />
-                  </svg>
-                </div>
-              </div>
-
-              <div className="bg-white rounded-[16px] border border-[#dce7e1] p-4 sm:p-5 flex items-start justify-between gap-3">
-                <div>
-                  <div className="text-xs font-medium text-[#567064]">Link Aktif</div>
-                  <div className="mt-1.5 text-2xl font-extrabold text-[#06241a]">
-                    {stats.activeLinks}
-                  </div>
-                </div>
-                <div className="w-9 h-9 rounded-[10px] bg-[#ecfdf5] text-[#059669] flex items-center justify-center shrink-0">
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                  </svg>
-                </div>
-              </div>
-
-              <div className="bg-white rounded-[16px] border border-[#dce7e1] p-4 sm:p-5 flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-[#567064]">Terpopuler</div>
-                  <div className="mt-1.5 text-sm font-bold text-[#06241a] truncate">
-                    {stats.topLink ? `/${stats.topLink.slug}` : "-"}
-                  </div>
-                  <div className="text-[11px] text-[#567064]">
-                    {stats.topLink ? `${stats.topLink.clicks || 0} klik` : "Belum ada data"}
-                  </div>
-                </div>
-                <div className="w-9 h-9 rounded-[10px] bg-[#fef3c7] text-[#d97706] flex items-center justify-center shrink-0">
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-                  </svg>
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* Links List Section */}
+          {/* Links Directory */}
           {activeTab === "links" && (
-            <section className="space-y-4">
-              {/* Filter, Search & Sort Bar */}
+            <section aria-label="Daftar shortlink" className="space-y-3">
+              {/* Filter, Search & Sort Toolbar */}
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="relative flex-1 max-w-md">
+                  <label htmlFor="search-links" className="sr-only">
+                    Cari shortlink
+                  </label>
                   <svg
-                    className="w-4 h-4 text-[#7c9287] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-4 h-4 text-[#6e8077] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"
+                    aria-hidden="true"
                   >
                     <path
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      strokeWidth={2}
+                      strokeWidth={1.75}
                       d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
                     />
                   </svg>
                   <input
+                    id="search-links"
                     ref={searchInputRef}
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Cari judul, slug, atau URL tujuan..."
-                    className="w-full h-10 pl-10 pr-3 rounded-[10px] border border-[#d2ded7] bg-white text-sm text-[#06241a] placeholder:text-[#7c9287] focus:outline-none focus:ring-2 focus:ring-[#10b981]/30 focus:border-[#059669]"
+                    className="w-full h-11 pl-10 pr-3 rounded-[8px] border border-[#d6dfd9] bg-white text-sm text-[#0f1f19] placeholder:text-[#6e8077] focus:border-[#065f46] focus:outline-none"
                   />
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
-                  <div className="flex items-center gap-1 bg-white p-1 rounded-[10px] border border-[#dce7e1]">
+                  <div className="flex items-center gap-1 bg-white p-1 rounded-[8px] border border-[#e3e7e4]">
                     {[
                       { id: "all", label: "Semua" },
                       { id: "active", label: "Aktif" },
@@ -658,10 +629,10 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                         key={tab.id}
                         type="button"
                         onClick={() => setStatusFilter(tab.id)}
-                        className={`px-3 py-1.5 rounded-[7px] text-xs font-semibold transition-colors cursor-pointer ${
+                        className={`min-h-[36px] px-3 py-1.5 rounded-[6px] text-xs font-semibold transition-colors ${
                           statusFilter === tab.id
-                            ? "bg-[#064e3b] text-white"
-                            : "text-[#4b6358] hover:bg-[#f4f7f5]"
+                            ? "bg-[#0f1f19] text-white"
+                            : "text-[#4c5e56] hover:bg-[#f6f7f6]"
                         }`}
                       >
                         {tab.label}
@@ -669,147 +640,228 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                     ))}
                   </div>
 
+                  <label htmlFor="sort-links" className="sr-only">
+                    Urutkan daftar
+                  </label>
                   <select
-                    aria-label="Urutkan"
+                    id="sort-links"
                     value={sortBy}
                     onChange={(e) => setSortBy(e.target.value)}
-                    className="h-10 px-3 rounded-[10px] border border-[#dce7e1] bg-white text-xs font-semibold text-[#334b40] focus:outline-none focus:ring-2 focus:ring-[#10b981]/30"
+                    className="h-11 px-3 rounded-[8px] border border-[#e3e7e4] bg-white text-xs font-semibold text-[#35473f] focus:border-[#065f46] focus:outline-none"
                   >
-                    <option value="newest">Terbaru</option>
-                    <option value="clicks">Klik Terbanyak</option>
-                    <option value="title">Judul (A-Z)</option>
+                    <option value="newest">Urutkan: Terbaru</option>
+                    <option value="clicks">Urutkan: Klik Terbanyak</option>
+                    <option value="title">Urutkan: Judul (A-Z)</option>
                   </select>
                 </div>
               </div>
 
-              {/* Cards */}
+              {/* List Container */}
               {filteredLinks.length === 0 ? (
-                <div className="bg-white rounded-[16px] border border-dashed border-[#cbd9d2] p-12 text-center space-y-2">
-                  <div className="text-sm font-bold text-[#06241a]">
+                <div className="bg-white rounded-[12px] border border-dashed border-[#cfd8d3] p-10 text-center space-y-1.5">
+                  <div className="text-sm font-semibold text-[#0f1f19]">
                     {links.length === 0
-                      ? "Belum ada shortlink dibuat"
+                      ? "Belum ada shortlink yang dibuat"
                       : "Tidak ada shortlink yang cocok"}
                   </div>
-                  <p className="text-xs text-[#567064]">
+                  <p className="text-xs text-[#4c5e56]">
                     {links.length === 0
-                      ? "Tempel URL panjang di panel hijau di atas lalu klik Shorten."
-                      : "Coba ubah kata kunci pencarian atau filter status."}
+                      ? "Tempel URL tujuan pada formulir di atas lalu klik Shorten untuk membuat tautan pertama."
+                      : "Ubah kata kunci pencarian atau pilih filter status lain."}
                   </p>
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="bg-white rounded-[12px] border border-[#e3e7e4] divide-y divide-[#e3e7e4]">
                   {filteredLinks.map((link) => {
                     const fullShortUrl = `${cleanShortBase}/${link.slug}`;
                     const destHost = getHostname(link.targetUrl);
                     const isCopied = copiedId === link.id;
                     const isBusy = busyId === link.id;
+                    const isEditing = editingId === link.id;
 
                     return (
-                      <article
-                        key={link.id}
-                        className="bg-white rounded-[16px] border border-[#dce7e1] p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-[#a7f3d0] hover:shadow-sm transition-all"
-                      >
-                        <div className="flex items-start gap-3.5 min-w-0">
-                          <div className="w-10 h-10 rounded-[11px] bg-[#f1f6f3] border border-[#dce7e1] text-[#064e3b] flex items-center justify-center font-bold text-sm shrink-0 uppercase">
-                            {(destHost || link.slug).slice(0, 2)}
-                          </div>
-
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <h3 className="font-bold text-[15px] text-[#06241a] truncate">
-                                {link.title || link.slug}
-                              </h3>
-                              <span
-                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                                  link.isActive
-                                    ? "bg-[#ecfdf5] text-[#065f46] border border-[#a7f3d0]"
-                                    : "bg-[#f3f4f6] text-[#6b7280] border border-[#e5e7eb]"
-                                }`}
-                              >
-                                <span
-                                  className={`w-1.5 h-1.5 rounded-full ${
-                                    link.isActive ? "bg-[#10b981]" : "bg-[#9ca3af]"
-                                  }`}
-                                />
-                                {link.isActive ? "Aktif" : "Nonaktif"}
+                      <article key={link.id} className="p-4 sm:p-5 transition-colors hover:bg-[#fafbfa]">
+                        {isEditing ? (
+                          <form onSubmit={(e) => handleSaveEdit(e, link.id)} className="space-y-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-semibold text-[#065f46]">
+                                Edit Tautan
+                              </span>
+                              <span className="text-xs text-[#4c5e56]">
+                                Tekan Esc untuk batal
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <a
-                                href={fullShortUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-sm font-bold text-[#059669] hover:underline break-all"
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                              <div>
+                                <label htmlFor={`edit-title-${link.id}`} className="block text-xs font-medium text-[#35473f] mb-1">
+                                  Judul
+                                </label>
+                                <input
+                                  id={`edit-title-${link.id}`}
+                                  type="text"
+                                  value={editTitle}
+                                  onChange={(e) => setEditTitle(e.target.value)}
+                                  className="w-full h-10 px-3 rounded-[7px] border border-[#cfd8d3] bg-white text-sm text-[#0f1f19] focus:border-[#065f46] focus:outline-none"
+                                />
+                              </div>
+
+                              <div>
+                                <label htmlFor={`edit-slug-${link.id}`} className="block text-xs font-medium text-[#35473f] mb-1">
+                                  Slug
+                                </label>
+                                <div className="flex items-center h-10 rounded-[7px] border border-[#cfd8d3] bg-white overflow-hidden focus-within:border-[#065f46]">
+                                  <span className="px-2 h-full flex items-center bg-[#f6f7f6] border-r border-[#e3e7e4] font-mono text-xs text-[#4c5e56]">
+                                    /
+                                  </span>
+                                  <input
+                                    id={`edit-slug-${link.id}`}
+                                    type="text"
+                                    value={editSlug}
+                                    onChange={(e) => setEditSlug(e.target.value)}
+                                    className="w-full h-full px-2.5 font-mono text-sm text-[#0f1f19] focus:outline-none"
+                                  />
+                                </div>
+                              </div>
+
+                              <div>
+                                <label htmlFor={`edit-url-${link.id}`} className="block text-xs font-medium text-[#35473f] mb-1">
+                                  URL Tujuan
+                                </label>
+                                <input
+                                  id={`edit-url-${link.id}`}
+                                  type="text"
+                                  value={editTargetUrl}
+                                  onChange={(e) => setEditTargetUrl(e.target.value)}
+                                  className="w-full h-10 px-3 rounded-[7px] border border-[#cfd8d3] bg-white text-sm text-[#0f1f19] focus:border-[#065f46] focus:outline-none"
+                                />
+                              </div>
+                            </div>
+
+                            {editError && (
+                              <div
+                                role="alert"
+                                className="px-3 py-2 rounded-[7px] bg-[#fef2f2] border border-[#fecaca] text-[#991b1b] text-xs font-medium"
                               >
-                                {shortHost}/{link.slug}
-                              </a>
+                                {editError}
+                              </div>
+                            )}
+
+                            <div className="flex items-center justify-end gap-2">
                               <button
                                 type="button"
-                                onClick={() => handleCopy(fullShortUrl, link.id)}
-                                className={`px-2.5 py-0.5 rounded-[7px] text-xs font-semibold transition-colors cursor-pointer ${
-                                  isCopied
-                                    ? "bg-[#064e3b] text-white"
-                                    : "bg-[#f1f6f3] hover:bg-[#d1fae5] text-[#064e3b]"
-                                }`}
+                                onClick={() => setEditingId(null)}
+                                className="min-h-[38px] px-3.5 py-1.5 rounded-[7px] border border-[#e3e7e4] bg-white text-xs font-semibold text-[#35473f] hover:bg-[#f6f7f6]"
                               >
-                                {isCopied ? "Tersalin!" : "Copy"}
+                                Batal
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={savingEdit}
+                                className="min-h-[38px] px-4 py-1.5 rounded-[7px] bg-[#065f46] hover:bg-[#047857] text-white text-xs font-semibold disabled:opacity-60"
+                              >
+                                {savingEdit ? "Menyimpan..." : "Simpan"}
                               </button>
                             </div>
+                          </form>
+                        ) : (
+                          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                            <div className="flex items-start gap-3.5 min-w-0">
+                              <div className="w-9 h-9 rounded-[8px] bg-[#f1f4f2] border border-[#e3e7e4] text-[#35473f] flex items-center justify-center font-mono font-semibold text-xs shrink-0 uppercase">
+                                {(destHost || link.slug).slice(0, 2)}
+                              </div>
 
-                            <div className="text-xs text-[#567064] truncate max-w-xl">
-                              <a
-                                href={link.targetUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="hover:underline"
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <h3 className="font-semibold text-[15px] text-[#0f1f19] truncate">
+                                    {link.title || link.slug}
+                                  </h3>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-[5px] text-[11px] font-semibold ${
+                                      link.isActive
+                                        ? "bg-[#ecfdf5] text-[#065f46]"
+                                        : "bg-[#f1f4f2] text-[#4c5e56]"
+                                    }`}
+                                  >
+                                    {link.isActive ? "Aktif" : "Nonaktif"}
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <a
+                                    href={fullShortUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="font-mono text-sm font-medium text-[#065f46] hover:underline underline-offset-4 break-all"
+                                  >
+                                    {shortHost}/{link.slug}
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopy(fullShortUrl, link.id)}
+                                    className={`min-h-[30px] px-2.5 py-0.5 rounded-[6px] text-xs font-semibold transition-colors ${
+                                      isCopied
+                                        ? "bg-[#065f46] text-white"
+                                        : "bg-[#eff2f0] hover:bg-[#dfe6e2] text-[#0f1f19]"
+                                    }`}
+                                  >
+                                    {isCopied ? "Tersalin" : "Salin"}
+                                  </button>
+                                </div>
+
+                                <div className="text-xs text-[#4c5e56] truncate max-w-xl">
+                                  <a
+                                    href={link.targetUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="hover:underline underline-offset-2"
+                                  >
+                                    {link.targetUrl}
+                                  </a>
+                                </div>
+
+                                <div className="text-xs text-[#63756d] tabular-nums">
+                                  {formatDate(link.createdAt)}
+                                  {link.createdBy?.name ? ` · ${link.createdBy.name}` : ""}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Actions */}
+                            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                              <span className="px-2.5 py-1.5 rounded-[7px] bg-[#f6f7f6] border border-[#e3e7e4] text-xs font-semibold tabular-nums text-[#0f1f19]">
+                                {link.clicks || 0} klik
+                              </span>
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleToggleActive(link)}
+                                className="min-h-[38px] px-3 py-1.5 rounded-[7px] border border-[#e3e7e4] bg-white hover:bg-[#f6f7f6] text-xs font-semibold text-[#35473f] transition-colors disabled:opacity-50"
                               >
-                                {link.targetUrl}
-                              </a>
-                            </div>
+                                {link.isActive ? "Nonaktifkan" : "Aktifkan"}
+                              </button>
 
-                            <div className="flex items-center gap-2.5 text-[11px] text-[#6e8579] pt-0.5">
-                              <span>{formatDate(link.createdAt)}</span>
-                              {link.createdBy?.name && (
-                                <span>· oleh {link.createdBy.name}</span>
-                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => startInlineEdit(link)}
+                                className="min-h-[38px] px-3 py-1.5 rounded-[7px] border border-[#e3e7e4] bg-white hover:bg-[#f6f7f6] text-xs font-semibold text-[#0f1f19] transition-colors disabled:opacity-50"
+                              >
+                                Edit
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDelete(link)}
+                                className="min-h-[38px] px-3 py-1.5 rounded-[7px] border border-[#fecaca] bg-white hover:bg-[#fef2f2] text-xs font-semibold text-[#991b1b] transition-colors disabled:opacity-50"
+                              >
+                                Hapus
+                              </button>
                             </div>
                           </div>
-                        </div>
-
-                        {/* Right Actions */}
-                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                          <div className="px-3 py-1.5 rounded-[9px] bg-[#f6faf8] border border-[#e2eae5] text-xs font-bold text-[#06241a]">
-                            {link.clicks || 0} klik
-                          </div>
-
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleToggleActive(link)}
-                            className="px-3 py-1.5 rounded-[9px] border border-[#dce7e1] bg-white hover:bg-[#f4f7f5] text-xs font-semibold text-[#334b40] transition-colors cursor-pointer disabled:opacity-50"
-                          >
-                            {link.isActive ? "Nonaktifkan" : "Aktifkan"}
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => openEditModal(link)}
-                            className="px-3 py-1.5 rounded-[9px] border border-[#dce7e1] bg-white hover:bg-[#f4f7f5] text-xs font-semibold text-[#06241a] transition-colors cursor-pointer disabled:opacity-50"
-                          >
-                            Edit
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleDelete(link)}
-                            className="px-3 py-1.5 rounded-[9px] border border-[#fecaca] bg-[#fef2f2] hover:bg-[#fee2e2] text-xs font-semibold text-[#991b1b] transition-colors cursor-pointer disabled:opacity-50"
-                          >
-                            Hapus
-                          </button>
-                        </div>
+                        )}
                       </article>
                     );
                   })}
@@ -821,12 +873,12 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
           {/* Analytics Tab */}
           {activeTab === "analytics" && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-              <section className="lg:col-span-2 bg-white rounded-[16px] border border-[#dce7e1] p-5 sm:p-6 space-y-4">
-                <h2 className="text-base font-bold text-[#06241a]">
-                  Peringkat Shortlink Berdasarkan Klik
+              <section className="lg:col-span-2 bg-white rounded-[12px] border border-[#e3e7e4] p-5 sm:p-6 space-y-4">
+                <h2 className="text-base font-semibold text-[#0f1f19]">
+                  Peringkat Tautan Berdasarkan Klik
                 </h2>
                 {links.length === 0 ? (
-                  <p className="text-sm text-[#567064]">Belum ada data klik.</p>
+                  <p className="text-sm text-[#4c5e56]">Belum ada data klik untuk ditampilkan.</p>
                 ) : (
                   <div className="space-y-4">
                     {[...links]
@@ -837,21 +889,21 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                           <div key={item.id} className="space-y-1.5">
                             <div className="flex items-center justify-between gap-4 text-sm">
                               <div className="min-w-0">
-                                <span className="font-semibold text-[#06241a] truncate block">
+                                <span className="font-medium text-[#0f1f19] truncate block">
                                   {item.title || item.slug}
                                 </span>
-                                <span className="text-xs text-[#059669]">
+                                <span className="font-mono text-xs text-[#065f46]">
                                   {shortHost}/{item.slug}
                                 </span>
                               </div>
-                              <span className="font-bold text-[#06241a] shrink-0">
+                              <span className="font-semibold tabular-nums text-[#0f1f19] shrink-0">
                                 {item.clicks || 0} klik
                               </span>
                             </div>
-                            <div className="h-2 rounded-full bg-[#edf2ef] overflow-hidden">
+                            <div className="h-2 rounded-[4px] bg-[#eff2f0] overflow-hidden">
                               <div
-                                className="h-full rounded-full bg-gradient-to-r from-[#064e3b] to-[#10b981] transition-all"
-                                style={{ width: `${Math.max(pct, item.clicks ? 6 : 0)}%` }}
+                                className="h-full bg-[#065f46] transition-all"
+                                style={{ width: `${Math.max(pct, item.clicks ? 4 : 0)}%` }}
                               />
                             </div>
                           </div>
@@ -861,23 +913,23 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                 )}
               </section>
 
-              <section className="bg-white rounded-[16px] border border-[#dce7e1] p-5 sm:p-6 space-y-4">
-                <h2 className="text-base font-bold text-[#06241a]">
+              <section className="bg-white rounded-[12px] border border-[#e3e7e4] p-5 sm:p-6 space-y-4">
+                <h2 className="text-base font-semibold text-[#0f1f19]">
                   Domain Tujuan Teratas
                 </h2>
                 {domainBreakdown.length === 0 ? (
-                  <p className="text-sm text-[#567064]">Belum ada data domain.</p>
+                  <p className="text-sm text-[#4c5e56]">Belum ada data domain tujuan.</p>
                 ) : (
-                  <div className="divide-y divide-[#edf2ef]">
+                  <div className="divide-y divide-[#e3e7e4]">
                     {domainBreakdown.map((item) => (
                       <div
                         key={item.domain}
                         className="py-2.5 flex items-center justify-between gap-3 text-sm"
                       >
-                        <span className="font-medium text-[#06241a] truncate">
+                        <span className="font-medium text-[#0f1f19] truncate">
                           {item.domain}
                         </span>
-                        <span className="px-2.5 py-0.5 rounded-full bg-[#ecfdf5] text-[#065f46] text-xs font-bold">
+                        <span className="font-mono text-xs font-semibold tabular-nums text-[#065f46]">
                           {item.count} link
                         </span>
                       </div>
@@ -891,32 +943,33 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
           {/* Domains Tab */}
           {activeTab === "domains" && (
             <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="bg-white rounded-[16px] border border-[#dce7e1] p-5 space-y-2.5">
+              <div className="bg-white rounded-[12px] border border-[#e3e7e4] p-5 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-sm font-bold text-[#06241a]">
+                  <span className="font-mono text-sm font-semibold text-[#0f1f19]">
                     link.sreupnjatim.com
                   </span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-[#ecfdf5] text-[#065f46] text-[11px] font-semibold">
+                  <span className="px-2 py-0.5 rounded-[5px] bg-[#ecfdf5] text-[#065f46] text-xs font-semibold">
                     Dashboard
                   </span>
                 </div>
-                <p className="text-xs text-[#567064] leading-relaxed">
-                  Domain utama untuk dashboard pengelolaan shortlink dan autentikasi SRE
-                  SSO.
+                <p className="text-xs text-[#4c5e56] leading-relaxed">
+                  Domain utama untuk pengelolaan tautan dan autentikasi SRE UPNVJT SSO.
                 </p>
               </div>
 
-              <div className="bg-white rounded-[16px] border border-[#dce7e1] p-5 space-y-2.5">
+              <div className="bg-white rounded-[12px] border border-[#e3e7e4] p-5 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-sm font-bold text-[#06241a]">{shortHost}</span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-[#ecfdf5] text-[#065f46] text-[11px] font-semibold">
-                    Shortlink Redirect
+                  <span className="font-mono text-sm font-semibold text-[#0f1f19]">
+                    {shortHost}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-[5px] bg-[#ecfdf5] text-[#065f46] text-xs font-semibold">
+                    Redirect
                   </span>
                 </div>
-                <p className="text-xs text-[#567064] leading-relaxed">
-                  Domain khusus hasil shortlink. Setiap permintaan ke{" "}
-                  <code>/{`<slug>`}</code> otomatis di-rewrite melalui{" "}
-                  <code>src/proxy.js</code> ke handler redirect.
+                <p className="text-xs text-[#4c5e56] leading-relaxed">
+                  Domain khusus hasil shortlink. Permintaan ke{" "}
+                  <code className="font-mono">/&lt;slug&gt;</code> di-rewrite lewat{" "}
+                  <code className="font-mono">src/proxy.js</code> ke handler redirect.
                 </p>
               </div>
             </section>
@@ -924,99 +977,17 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
         </main>
       </div>
 
-      {/* Edit Modal */}
-      {editingLink && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-md bg-white rounded-[18px] border border-[#dce7e1] p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-[#06241a]">Edit Shortlink</h2>
-              <button
-                type="button"
-                onClick={() => setEditingLink(null)}
-                className="text-xs font-semibold text-[#567064] hover:text-[#06241a] cursor-pointer"
-              >
-                Tutup
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveEdit} className="space-y-3">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-[#334b40]">Judul</label>
-                <input
-                  type="text"
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                  className="w-full h-10 px-3 rounded-[10px] border border-[#d2ded7] text-sm text-[#06241a]"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-[#334b40]">Slug</label>
-                <div className="flex items-center h-10 rounded-[10px] border border-[#d2ded7] overflow-hidden">
-                  <span className="px-2.5 h-full flex items-center bg-[#f1f6f3] border-r border-[#d2ded7] text-xs text-[#4b6358]">
-                    {shortHost}/
-                  </span>
-                  <input
-                    type="text"
-                    value={editSlug}
-                    onChange={(e) => setEditSlug(e.target.value)}
-                    className="w-full h-full px-3 text-sm text-[#06241a] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-[#334b40]">URL Tujuan</label>
-                <input
-                  type="text"
-                  value={editTargetUrl}
-                  onChange={(e) => setEditTargetUrl(e.target.value)}
-                  className="w-full h-10 px-3 rounded-[10px] border border-[#d2ded7] text-sm text-[#06241a]"
-                />
-              </div>
-
-              {editError && (
-                <div className="px-3 py-2 rounded-[8px] bg-[#fef2f2] border border-[#fecaca] text-[#991b1b] text-xs font-medium">
-                  {editError}
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingLink(null)}
-                  className="px-4 py-2 rounded-[9px] border border-[#dce7e1] text-xs font-semibold text-[#334b40] hover:bg-[#f4f7f5] cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingEdit}
-                  className="px-4 py-2 rounded-[9px] bg-[#064e3b] hover:bg-[#065f46] text-white text-xs font-semibold disabled:opacity-60 cursor-pointer"
-                >
-                  {savingEdit ? "Menyimpan..." : "Simpan Perubahan"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {/* Floating Toast */}
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-[12px] shadow-lg text-xs font-semibold flex items-center gap-2 border ${
+          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-[8px] shadow-md text-xs font-semibold border ${
             toast.tone === "error"
               ? "bg-[#991b1b] text-white border-[#7f1d1d]"
-              : "bg-[#06241a] text-white border-[#065f46]"
+              : "bg-[#0f1f19] text-white border-[#065f46]"
           }`}
         >
-          <span>{toast.message}</span>
+          {toast.message}
         </div>
       )}
     </div>
