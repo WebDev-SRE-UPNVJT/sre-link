@@ -1,8 +1,11 @@
 import fs from "fs/promises";
+import os from "os";
 import path from "path";
 import crypto from "crypto";
 
-const DATA_DIR = path.join(process.cwd(), "data");
+const DATA_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), "sre-link-data")
+  : path.join(process.cwd(), "data");
 const DATA_FILE = path.join(DATA_DIR, "links.json");
 
 const RESERVED_SLUGS = new Set(["login", "api", "r", "admin", "dashboard", "_next"]);
