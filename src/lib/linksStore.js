@@ -39,7 +39,16 @@ async function writeJsonArray(filePath, items) {
   await fs.writeFile(filePath, JSON.stringify(items, null, 2), "utf8");
 }
 
-function mapPgLinkRow(row) {
+function buildUtmFromColumns(row) {
+  if (!row.utm_source && !row.utm_medium && !row.utm_campaign) return null;
+  return {
+    ...(row.utm_source ? { source: row.utm_source } : {}),
+    ...(row.utm_medium ? { medium: row.utm_medium } : {}),
+    ...(row.utm_campaign ? { campaign: row.utm_campaign } : {}),
+  };
+}
+
+function mapPgLinkRow(row, analytics = {}) {
   if (!row) return null;
   return {
     id: row.id,
@@ -49,10 +58,17 @@ function mapPgLinkRow(row) {
     clicks: row.clicks || 0,
     isActive: Boolean(row.is_active),
     expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
-    utm: row.utm || null,
+    utm: buildUtmFromColumns(row),
     passwordHash: row.password_hash || null,
-    createdBy: row.created_by || null,
-    analytics: row.analytics || {},
+    createdBy: row.created_by_user_id
+      ? {
+          sub: row.created_by_user_id,
+          name: row.creator_name || "",
+          email: row.creator_email || "",
+          accountType: row.creator_role || "MEMBER",
+        }
+      : null,
+    analytics,
     lastClickedAt: row.last_clicked_at ? new Date(row.last_clicked_at).toISOString() : null,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
@@ -65,15 +81,31 @@ function mapPgLogRow(row) {
     id: row.id,
     action: row.action,
     userId: row.user_id,
-    userName: row.user_name,
-    userEmail: row.user_email,
-    userRole: row.user_role,
+    userName: row.user_name || "Pengguna",
+    userEmail: row.user_email || "",
+    userRole: row.user_role || "MEMBER",
     linkId: row.link_id,
-    slug: row.slug,
-    targetUrl: row.target_url,
+    slug: row.slug_snapshot,
+    targetUrl: row.target_url_snapshot,
     details: row.details,
     createdAt: new Date(row.created_at).toISOString(),
   };
+}
+
+async function upsertPgUser(pool, schema, user) {
+  const userId = user?.sub ? String(user.sub) : "unknown";
+  const name = String(user?.name || user?.email || "Pengguna");
+  const email = String(user?.email || "");
+  const role = String(user?.accountType || "MEMBER").toUpperCase();
+
+  await pool.query(
+    `INSERT INTO "${schema}"."users" (id, name, email, role, updated_at)
+     VALUES ($1, $2, $3, $4, NOW())
+     ON CONFLICT (id) DO UPDATE
+     SET name = EXCLUDED.name, email = EXCLUDED.email, role = EXCLUDED.role, updated_at = NOW()`,
+    [userId, name, email, role]
+  );
+  return userId;
 }
 
 export function normalizeUrl(input) {
@@ -182,7 +214,7 @@ export function sanitizeLink(link) {
   };
 }
 
-export async function appendLog({ action, user, link, details }) {
+export async function appendLog({ action, user, link, details, linkExists = true }) {
   const entry = {
     id: crypto.randomUUID(),
     action,
@@ -190,7 +222,7 @@ export async function appendLog({ action, user, link, details }) {
     userName: user?.name || "Pengguna",
     userEmail: user?.email || "",
     userRole: user?.accountType || "MEMBER",
-    linkId: link?.id || null,
+    linkId: linkExists && link?.id ? link.id : null,
     slug: link?.slug || null,
     targetUrl: link?.targetUrl || null,
     details: details || "",
@@ -199,17 +231,15 @@ export async function appendLog({ action, user, link, details }) {
 
   if (hasDatabase()) {
     const { pool, schema } = await ensureSchema();
+    const userId = await upsertPgUser(pool, schema, user);
     await pool.query(
       `INSERT INTO "${schema}"."activity_logs"
-        (id, action, user_id, user_name, user_email, user_role, link_id, slug, target_url, details, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        (id, action, user_id, link_id, slug_snapshot, target_url_snapshot, details, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
         entry.id,
         entry.action,
-        entry.userId,
-        entry.userName,
-        entry.userEmail,
-        entry.userRole,
+        userId,
         entry.linkId,
         entry.slug,
         entry.targetUrl,
@@ -238,7 +268,11 @@ export async function listLogs({ userId, action, query } = {}) {
   if (hasDatabase()) {
     const { pool, schema } = await ensureSchema();
     const res = await pool.query(
-      `SELECT * FROM "${schema}"."activity_logs" ORDER BY created_at DESC LIMIT $1`,
+      `SELECT l.*, u.name AS user_name, u.email AS user_email, u.role AS user_role
+       FROM "${schema}"."activity_logs" l
+       JOIN "${schema}"."users" u ON u.id = l.user_id
+       ORDER BY l.created_at DESC
+       LIMIT $1`,
       [MAX_LOGS]
     );
     logs = res.rows.map(mapPgLogRow);
@@ -260,13 +294,64 @@ export async function listLogs({ userId, action, query } = {}) {
   });
 }
 
+function aggregateClickEvents(events) {
+  const byLink = new Map();
+  for (const evt of events) {
+    let bucket = byLink.get(evt.link_id);
+    if (!bucket) {
+      bucket = {
+        daily: {},
+        devices: {},
+        browsers: {},
+        os: {},
+        referrers: {},
+        recentClicks: [],
+      };
+      byLink.set(evt.link_id, bucket);
+    }
+
+    const atIso = new Date(evt.clicked_at).toISOString();
+    const dayKey = atIso.slice(0, 10);
+    bucket.daily[dayKey] = (bucket.daily[dayKey] || 0) + 1;
+    bucket.devices[evt.device] = (bucket.devices[evt.device] || 0) + 1;
+    bucket.browsers[evt.browser] = (bucket.browsers[evt.browser] || 0) + 1;
+    bucket.os[evt.os] = (bucket.os[evt.os] || 0) + 1;
+    bucket.referrers[evt.referrer] = (bucket.referrers[evt.referrer] || 0) + 1;
+
+    if (bucket.recentClicks.length < 20) {
+      bucket.recentClicks.push({
+        at: atIso,
+        device: evt.device,
+        browser: evt.browser,
+        os: evt.os,
+        referrer: evt.referrer,
+      });
+    }
+  }
+  return byLink;
+}
+
 export async function listLinks() {
   if (hasDatabase()) {
     const { pool, schema } = await ensureSchema();
-    const res = await pool.query(
-      `SELECT * FROM "${schema}"."links" ORDER BY created_at DESC`
-    );
-    return res.rows.map(mapPgLinkRow).map(sanitizeLink);
+    const [linksRes, eventsRes] = await Promise.all([
+      pool.query(
+        `SELECT l.*, u.name AS creator_name, u.email AS creator_email, u.role AS creator_role
+         FROM "${schema}"."links" l
+         LEFT JOIN "${schema}"."users" u ON u.id = l.created_by_user_id
+         ORDER BY l.created_at DESC`
+      ),
+      pool.query(
+        `SELECT link_id, clicked_at, device, browser, os, referrer
+         FROM "${schema}"."click_events"
+         ORDER BY clicked_at DESC`
+      ),
+    ]);
+
+    const analyticsByLink = aggregateClickEvents(eventsRes.rows);
+    return linksRes.rows
+      .map((row) => mapPgLinkRow(row, analyticsByLink.get(row.id) || {}))
+      .map(sanitizeLink);
   }
 
   const links = await readJsonArray(LINKS_FILE);
@@ -282,7 +367,11 @@ export async function getRawLinkBySlug(slug) {
   if (hasDatabase()) {
     const { pool, schema } = await ensureSchema();
     const res = await pool.query(
-      `SELECT * FROM "${schema}"."links" WHERE LOWER(slug) = $1 LIMIT 1`,
+      `SELECT l.*, u.name AS creator_name, u.email AS creator_email, u.role AS creator_role
+       FROM "${schema}"."links" l
+       LEFT JOIN "${schema}"."users" u ON u.id = l.created_by_user_id
+       WHERE LOWER(l.slug) = $1
+       LIMIT 1`,
       [target]
     );
     return mapPgLinkRow(res.rows[0]);
@@ -353,6 +442,8 @@ export async function createLink({
       }
     }
 
+    const userId = createdBy ? await upsertPgUser(pool, schema, createdBy) : null;
+
     const record = {
       id: crypto.randomUUID(),
       slug: finalSlug,
@@ -371,20 +462,21 @@ export async function createLink({
 
     await pool.query(
       `INSERT INTO "${schema}"."links"
-        (id, slug, target_url, title, clicks, is_active, expires_at, utm, password_hash, created_by, analytics, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::jsonb, $11::jsonb, $12, $13)`,
+        (id, slug, target_url, title, is_active, expires_at, password_hash, utm_source, utm_medium, utm_campaign, created_by_user_id, clicks, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
       [
         record.id,
         record.slug,
         record.targetUrl,
         record.title,
-        record.clicks,
         record.isActive,
         record.expiresAt,
-        record.utm ? JSON.stringify(record.utm) : null,
         record.passwordHash,
-        record.createdBy ? JSON.stringify(record.createdBy) : null,
-        JSON.stringify(record.analytics),
+        record.utm?.source || null,
+        record.utm?.medium || null,
+        record.utm?.campaign || null,
+        userId,
+        0,
         record.createdAt,
         record.updatedAt,
       ]
@@ -467,7 +559,11 @@ export async function updateLink(id, updates, actor) {
   if (hasDatabase()) {
     pgCtx = await ensureSchema();
     const res = await pgCtx.pool.query(
-      `SELECT * FROM "${pgCtx.schema}"."links" WHERE id = $1 LIMIT 1`,
+      `SELECT l.*, u.name AS creator_name, u.email AS creator_email, u.role AS creator_role
+       FROM "${pgCtx.schema}"."links" l
+       LEFT JOIN "${pgCtx.schema}"."users" u ON u.id = l.created_by_user_id
+       WHERE l.id = $1
+       LIMIT 1`,
       [id]
     );
     current = mapPgLinkRow(res.rows[0]);
@@ -559,7 +655,8 @@ export async function updateLink(id, updates, actor) {
     await pgCtx.pool.query(
       `UPDATE "${pgCtx.schema}"."links"
        SET slug = $2, target_url = $3, title = $4, is_active = $5,
-           expires_at = $6, utm = $7::jsonb, password_hash = $8, updated_at = $9
+           expires_at = $6, password_hash = $7,
+           utm_source = $8, utm_medium = $9, utm_campaign = $10, updated_at = $11
        WHERE id = $1`,
       [
         id,
@@ -568,8 +665,10 @@ export async function updateLink(id, updates, actor) {
         updated.title,
         updated.isActive,
         updated.expiresAt,
-        updated.utm ? JSON.stringify(updated.utm) : null,
         updated.passwordHash,
+        updated.utm?.source || null,
+        updated.utm?.medium || null,
+        updated.utm?.campaign || null,
         updated.updatedAt,
       ]
     );
@@ -624,6 +723,7 @@ export async function deleteLink(id, actor) {
     action: "DELETE_LINK",
     user: actor,
     link: target,
+    linkExists: false,
     details: "dihapus",
   });
 
@@ -683,48 +783,22 @@ export async function recordClick(slug, request) {
 
   if (hasDatabase()) {
     const { pool, schema } = await ensureSchema();
-    const res = await pool.query(
-      `SELECT * FROM "${schema}"."links" WHERE LOWER(slug) = $1 LIMIT 1`,
-      [target]
-    );
-    const current = mapPgLinkRow(res.rows[0]);
-    if (!current) return null;
-
-    const prevAnalytics = current.analytics || {};
-    const daily = { ...(prevAnalytics.daily || {}) };
-    const devices = { ...(prevAnalytics.devices || {}) };
-    const browsers = { ...(prevAnalytics.browsers || {}) };
-    const osMap = { ...(prevAnalytics.os || {}) };
-    const referrers = { ...(prevAnalytics.referrers || {}) };
-
-    daily[dayKey] = (daily[dayKey] || 0) + 1;
-    devices[device] = (devices[device] || 0) + 1;
-    browsers[browser] = (browsers[browser] || 0) + 1;
-    osMap[os] = (osMap[os] || 0) + 1;
-    referrers[referrer] = (referrers[referrer] || 0) + 1;
-
-    const recentClicks = [
-      { at: nowIso, device, browser, os, referrer },
-      ...(Array.isArray(prevAnalytics.recentClicks) ? prevAnalytics.recentClicks : []),
-    ].slice(0, 20);
-
-    const nextAnalytics = {
-      daily,
-      devices,
-      browsers,
-      os: osMap,
-      referrers,
-      recentClicks,
-    };
-
     const updatedRes = await pool.query(
       `UPDATE "${schema}"."links"
-       SET clicks = clicks + 1, last_clicked_at = $2, analytics = $3::jsonb
-       WHERE id = $1
+       SET clicks = clicks + 1, last_clicked_at = $2
+       WHERE LOWER(slug) = $1
        RETURNING *`,
-      [current.id, nowIso, JSON.stringify(nextAnalytics)]
+      [target, nowIso]
     );
-    return sanitizeLink(mapPgLinkRow(updatedRes.rows[0]));
+    const link = mapPgLinkRow(updatedRes.rows[0]);
+    if (!link) return null;
+
+    await pool.query(
+      `INSERT INTO "${schema}"."click_events" (id, link_id, clicked_at, device, browser, os, referrer)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [crypto.randomUUID(), link.id, nowIso, device, browser, os, referrer]
+    );
+    return sanitizeLink(link);
   }
 
   const links = await readJsonArray(LINKS_FILE);

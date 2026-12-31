@@ -44,18 +44,29 @@ export async function ensureSchema() {
       await pool.query(`CREATE SCHEMA IF NOT EXISTS "${schema}";`);
 
       await pool.query(`
+        CREATE TABLE IF NOT EXISTS "${schema}"."users" (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          email TEXT NOT NULL DEFAULT '',
+          role TEXT NOT NULL DEFAULT 'MEMBER',
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+
+      await pool.query(`
         CREATE TABLE IF NOT EXISTS "${schema}"."links" (
           id TEXT PRIMARY KEY,
           slug TEXT NOT NULL,
           target_url TEXT NOT NULL,
           title TEXT NOT NULL,
-          clicks INTEGER NOT NULL DEFAULT 0,
           is_active BOOLEAN NOT NULL DEFAULT TRUE,
           expires_at TIMESTAMPTZ NULL,
-          utm JSONB NULL,
           password_hash TEXT NULL,
-          created_by JSONB NULL,
-          analytics JSONB NOT NULL DEFAULT '{}'::jsonb,
+          utm_source TEXT NULL,
+          utm_medium TEXT NULL,
+          utm_campaign TEXT NULL,
+          created_by_user_id TEXT NULL REFERENCES "${schema}"."users"(id) ON DELETE SET NULL,
+          clicks INTEGER NOT NULL DEFAULT 0,
           last_clicked_at TIMESTAMPTZ NULL,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -68,16 +79,35 @@ export async function ensureSchema() {
       `);
 
       await pool.query(`
+        CREATE INDEX IF NOT EXISTS "links_created_by_idx"
+        ON "${schema}"."links" (created_by_user_id);
+      `);
+
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS "${schema}"."click_events" (
+          id TEXT PRIMARY KEY,
+          link_id TEXT NOT NULL REFERENCES "${schema}"."links"(id) ON DELETE CASCADE,
+          clicked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          device TEXT NOT NULL,
+          browser TEXT NOT NULL,
+          os TEXT NOT NULL,
+          referrer TEXT NOT NULL
+        );
+      `);
+
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS "click_events_link_time_idx"
+        ON "${schema}"."click_events" (link_id, clicked_at DESC);
+      `);
+
+      await pool.query(`
         CREATE TABLE IF NOT EXISTS "${schema}"."activity_logs" (
           id TEXT PRIMARY KEY,
           action TEXT NOT NULL,
-          user_id TEXT NOT NULL,
-          user_name TEXT NOT NULL,
-          user_email TEXT NOT NULL DEFAULT '',
-          user_role TEXT NOT NULL DEFAULT 'MEMBER',
-          link_id TEXT NULL,
-          slug TEXT NULL,
-          target_url TEXT NULL,
+          user_id TEXT NOT NULL REFERENCES "${schema}"."users"(id) ON DELETE CASCADE,
+          link_id TEXT NULL REFERENCES "${schema}"."links"(id) ON DELETE SET NULL,
+          slug_snapshot TEXT NULL,
+          target_url_snapshot TEXT NULL,
           details TEXT NOT NULL DEFAULT '',
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
