@@ -2,6 +2,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import crypto from "crypto";
+import { ensureSchema, hasDatabase } from "@/lib/db";
 
 const DATA_DIR = process.env.VERCEL
   ? path.join(os.tmpdir(), "sre-link-data")
@@ -9,7 +10,7 @@ const DATA_DIR = process.env.VERCEL
 const LINKS_FILE = path.join(DATA_DIR, "links.json");
 const LOGS_FILE = path.join(DATA_DIR, "logs.json");
 
-const RESERVED_SLUGS = new Set(["login", "api", "r", "admin", "dashboard", "_next"]);
+const RESERVED_SLUGS = new Set(["login", "api", "r", "admin", "analitik", "dashboard", "_next"]);
 const SLUG_REGEX = /^[a-zA-Z0-9_-]{2,64}$/;
 const MAX_LOGS = 1000;
 
@@ -36,6 +37,43 @@ async function readJsonArray(filePath) {
 async function writeJsonArray(filePath, items) {
   await ensureJsonFile(filePath);
   await fs.writeFile(filePath, JSON.stringify(items, null, 2), "utf8");
+}
+
+function mapPgLinkRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    slug: row.slug,
+    targetUrl: row.target_url,
+    title: row.title,
+    clicks: row.clicks || 0,
+    isActive: Boolean(row.is_active),
+    expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+    utm: row.utm || null,
+    passwordHash: row.password_hash || null,
+    createdBy: row.created_by || null,
+    analytics: row.analytics || {},
+    lastClickedAt: row.last_clicked_at ? new Date(row.last_clicked_at).toISOString() : null,
+    createdAt: new Date(row.created_at).toISOString(),
+    updatedAt: new Date(row.updated_at).toISOString(),
+  };
+}
+
+function mapPgLogRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    action: row.action,
+    userId: row.user_id,
+    userName: row.user_name,
+    userEmail: row.user_email,
+    userRole: row.user_role,
+    linkId: row.link_id,
+    slug: row.slug,
+    targetUrl: row.target_url,
+    details: row.details,
+    createdAt: new Date(row.created_at).toISOString(),
+  };
 }
 
 export function normalizeUrl(input) {
@@ -145,7 +183,6 @@ export function sanitizeLink(link) {
 }
 
 export async function appendLog({ action, user, link, details }) {
-  const logs = await readJsonArray(LOGS_FILE);
   const entry = {
     id: crypto.randomUUID(),
     action,
@@ -159,6 +196,31 @@ export async function appendLog({ action, user, link, details }) {
     details: details || "",
     createdAt: new Date().toISOString(),
   };
+
+  if (hasDatabase()) {
+    const { pool, schema } = await ensureSchema();
+    await pool.query(
+      `INSERT INTO "${schema}"."activity_logs"
+        (id, action, user_id, user_name, user_email, user_role, link_id, slug, target_url, details, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        entry.id,
+        entry.action,
+        entry.userId,
+        entry.userName,
+        entry.userEmail,
+        entry.userRole,
+        entry.linkId,
+        entry.slug,
+        entry.targetUrl,
+        entry.details,
+        entry.createdAt,
+      ]
+    );
+    return entry;
+  }
+
+  const logs = await readJsonArray(LOGS_FILE);
   logs.unshift(entry);
   if (logs.length > MAX_LOGS) {
     logs.length = MAX_LOGS;
@@ -168,10 +230,21 @@ export async function appendLog({ action, user, link, details }) {
 }
 
 export async function listLogs({ userId, action, query } = {}) {
-  const logs = await readJsonArray(LOGS_FILE);
   const q = String(query || "").trim().toLowerCase();
   const uid = String(userId || "").trim();
   const act = String(action || "").trim().toUpperCase();
+
+  let logs;
+  if (hasDatabase()) {
+    const { pool, schema } = await ensureSchema();
+    const res = await pool.query(
+      `SELECT * FROM "${schema}"."activity_logs" ORDER BY created_at DESC LIMIT $1`,
+      [MAX_LOGS]
+    );
+    logs = res.rows.map(mapPgLogRow);
+  } else {
+    logs = await readJsonArray(LOGS_FILE);
+  }
 
   return logs.filter((item) => {
     if (uid && item.userId !== uid) return false;
@@ -188,6 +261,14 @@ export async function listLogs({ userId, action, query } = {}) {
 }
 
 export async function listLinks() {
+  if (hasDatabase()) {
+    const { pool, schema } = await ensureSchema();
+    const res = await pool.query(
+      `SELECT * FROM "${schema}"."links" ORDER BY created_at DESC`
+    );
+    return res.rows.map(mapPgLinkRow).map(sanitizeLink);
+  }
+
   const links = await readJsonArray(LINKS_FILE);
   return links
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
@@ -197,6 +278,16 @@ export async function listLinks() {
 export async function getRawLinkBySlug(slug) {
   const target = String(slug || "").trim().toLowerCase();
   if (!target) return null;
+
+  if (hasDatabase()) {
+    const { pool, schema } = await ensureSchema();
+    const res = await pool.query(
+      `SELECT * FROM "${schema}"."links" WHERE LOWER(slug) = $1 LIMIT 1`,
+      [target]
+    );
+    return mapPgLinkRow(res.rows[0]);
+  }
+
   const links = await readJsonArray(LINKS_FILE);
   return links.find((item) => item.slug.toLowerCase() === target) || null;
 }
@@ -220,6 +311,101 @@ export async function createLink({
     return { ok: false, status: 400, error: expiryCheck.error };
   }
 
+  const cleanPassword = String(password || "").trim();
+  const now = new Date().toISOString();
+  const parsedHost = new URL(normalizedUrl).hostname.replace(/^www\./, "");
+  const utmNormalized = normalizeUtm(utm);
+  const createdByObj = createdBy
+    ? {
+        sub: String(createdBy.sub),
+        name: createdBy.name || "",
+        email: createdBy.email || "",
+        accountType: createdBy.accountType || "MEMBER",
+      }
+    : null;
+
+  if (hasDatabase()) {
+    const { pool, schema } = await ensureSchema();
+    let finalSlug = String(customSlug || "").trim();
+
+    if (finalSlug) {
+      const check = validateSlug(finalSlug);
+      if (!check.ok) {
+        return { ok: false, status: 400, error: check.error };
+      }
+      finalSlug = check.slug;
+      const existing = await pool.query(
+        `SELECT 1 FROM "${schema}"."links" WHERE LOWER(slug) = LOWER($1) LIMIT 1`,
+        [finalSlug]
+      );
+      if (existing.rowCount > 0) {
+        return { ok: false, status: 409, error: `Slug "${finalSlug}" sudah digunakan.` };
+      }
+    } else {
+      let exists = true;
+      while (exists) {
+        finalSlug = generateRandomSlug(6);
+        const res = await pool.query(
+          `SELECT 1 FROM "${schema}"."links" WHERE LOWER(slug) = LOWER($1) LIMIT 1`,
+          [finalSlug]
+        );
+        exists = res.rowCount > 0;
+      }
+    }
+
+    const record = {
+      id: crypto.randomUUID(),
+      slug: finalSlug,
+      targetUrl: normalizedUrl,
+      title: String(title || "").trim() || parsedHost,
+      clicks: 0,
+      isActive: true,
+      expiresAt: expiryCheck.value,
+      utm: utmNormalized,
+      passwordHash: cleanPassword ? hashPassword(cleanPassword) : null,
+      createdBy: createdByObj,
+      analytics: {},
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await pool.query(
+      `INSERT INTO "${schema}"."links"
+        (id, slug, target_url, title, clicks, is_active, expires_at, utm, password_hash, created_by, analytics, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::jsonb, $11::jsonb, $12, $13)`,
+      [
+        record.id,
+        record.slug,
+        record.targetUrl,
+        record.title,
+        record.clicks,
+        record.isActive,
+        record.expiresAt,
+        record.utm ? JSON.stringify(record.utm) : null,
+        record.passwordHash,
+        record.createdBy ? JSON.stringify(record.createdBy) : null,
+        JSON.stringify(record.analytics),
+        record.createdAt,
+        record.updatedAt,
+      ]
+    );
+
+    await appendLog({
+      action: "CREATE_LINK",
+      user: createdBy,
+      link: record,
+      details: [
+        record.expiresAt ? "time-based" : null,
+        record.utm ? "utm" : null,
+        record.passwordHash ? "protected" : null,
+      ]
+        .filter(Boolean)
+        .join(", "),
+    });
+
+    return { ok: true, link: sanitizeLink(record) };
+  }
+
   const links = await readJsonArray(LINKS_FILE);
   let finalSlug = String(customSlug || "").trim();
 
@@ -239,10 +425,6 @@ export async function createLink({
     } while (links.some((item) => item.slug.toLowerCase() === finalSlug.toLowerCase()));
   }
 
-  const cleanPassword = String(password || "").trim();
-  const now = new Date().toISOString();
-  const parsedHost = new URL(normalizedUrl).hostname.replace(/^www\./, "");
-
   const record = {
     id: crypto.randomUUID(),
     slug: finalSlug,
@@ -251,16 +433,10 @@ export async function createLink({
     clicks: 0,
     isActive: true,
     expiresAt: expiryCheck.value,
-    utm: normalizeUtm(utm),
+    utm: utmNormalized,
     passwordHash: cleanPassword ? hashPassword(cleanPassword) : null,
-    createdBy: createdBy
-      ? {
-          sub: String(createdBy.sub),
-          name: createdBy.name || "",
-          email: createdBy.email || "",
-          accountType: createdBy.accountType || "MEMBER",
-        }
-      : null,
+    createdBy: createdByObj,
+    analytics: {},
     createdAt: now,
     updatedAt: now,
   };
@@ -285,24 +461,49 @@ export async function createLink({
 }
 
 export async function updateLink(id, updates, actor) {
-  const links = await readJsonArray(LINKS_FILE);
-  const idx = links.findIndex((item) => item.id === id);
-  if (idx === -1) {
-    return { ok: false, status: 404, error: "Shortlink tidak ditemukan." };
+  let current;
+  let pgCtx = null;
+
+  if (hasDatabase()) {
+    pgCtx = await ensureSchema();
+    const res = await pgCtx.pool.query(
+      `SELECT * FROM "${pgCtx.schema}"."links" WHERE id = $1 LIMIT 1`,
+      [id]
+    );
+    current = mapPgLinkRow(res.rows[0]);
+    if (!current) {
+      return { ok: false, status: 404, error: "Shortlink tidak ditemukan." };
+    }
+  } else {
+    const links = await readJsonArray(LINKS_FILE);
+    current = links.find((item) => item.id === id);
+    if (!current) {
+      return { ok: false, status: 404, error: "Shortlink tidak ditemukan." };
+    }
   }
 
-  const current = links[idx];
   let nextSlug = current.slug;
   if (typeof updates.slug === "string" && updates.slug.trim() !== current.slug) {
     const check = validateSlug(updates.slug);
     if (!check.ok) {
       return { ok: false, status: 400, error: check.error };
     }
-    const conflict = links.some(
-      (item) => item.id !== id && item.slug.toLowerCase() === check.slug.toLowerCase()
-    );
-    if (conflict) {
-      return { ok: false, status: 409, error: `Slug "${check.slug}" sudah digunakan.` };
+    if (pgCtx) {
+      const conflict = await pgCtx.pool.query(
+        `SELECT 1 FROM "${pgCtx.schema}"."links" WHERE id <> $1 AND LOWER(slug) = LOWER($2) LIMIT 1`,
+        [id, check.slug]
+      );
+      if (conflict.rowCount > 0) {
+        return { ok: false, status: 409, error: `Slug "${check.slug}" sudah digunakan.` };
+      }
+    } else {
+      const links = await readJsonArray(LINKS_FILE);
+      const conflict = links.some(
+        (item) => item.id !== id && item.slug.toLowerCase() === check.slug.toLowerCase()
+      );
+      if (conflict) {
+        return { ok: false, status: 409, error: `Slug "${check.slug}" sudah digunakan.` };
+      }
     }
     nextSlug = check.slug;
   }
@@ -354,8 +555,32 @@ export async function updateLink(id, updates, actor) {
     updatedAt: new Date().toISOString(),
   };
 
-  links[idx] = updated;
-  await writeJsonArray(LINKS_FILE, links);
+  if (pgCtx) {
+    await pgCtx.pool.query(
+      `UPDATE "${pgCtx.schema}"."links"
+       SET slug = $2, target_url = $3, title = $4, is_active = $5,
+           expires_at = $6, utm = $7::jsonb, password_hash = $8, updated_at = $9
+       WHERE id = $1`,
+      [
+        id,
+        updated.slug,
+        updated.targetUrl,
+        updated.title,
+        updated.isActive,
+        updated.expiresAt,
+        updated.utm ? JSON.stringify(updated.utm) : null,
+        updated.passwordHash,
+        updated.updatedAt,
+      ]
+    );
+  } else {
+    const links = await readJsonArray(LINKS_FILE);
+    const idx = links.findIndex((item) => item.id === id);
+    if (idx !== -1) {
+      links[idx] = updated;
+      await writeJsonArray(LINKS_FILE, links);
+    }
+  }
 
   const isToggleOnly =
     typeof updates.isActive === "boolean" &&
@@ -374,13 +599,26 @@ export async function updateLink(id, updates, actor) {
 }
 
 export async function deleteLink(id, actor) {
-  const links = await readJsonArray(LINKS_FILE);
-  const target = links.find((item) => item.id === id);
-  if (!target) {
-    return { ok: false, status: 404, error: "Shortlink tidak ditemukan." };
+  let target;
+  if (hasDatabase()) {
+    const { pool, schema } = await ensureSchema();
+    const res = await pool.query(
+      `DELETE FROM "${schema}"."links" WHERE id = $1 RETURNING *`,
+      [id]
+    );
+    target = mapPgLinkRow(res.rows[0]);
+    if (!target) {
+      return { ok: false, status: 404, error: "Shortlink tidak ditemukan." };
+    }
+  } else {
+    const links = await readJsonArray(LINKS_FILE);
+    target = links.find((item) => item.id === id);
+    if (!target) {
+      return { ok: false, status: 404, error: "Shortlink tidak ditemukan." };
+    }
+    const nextLinks = links.filter((item) => item.id !== id);
+    await writeJsonArray(LINKS_FILE, nextLinks);
   }
-  const nextLinks = links.filter((item) => item.id !== id);
-  await writeJsonArray(LINKS_FILE, nextLinks);
 
   await appendLog({
     action: "DELETE_LINK",
@@ -437,14 +675,61 @@ function parseReferrer(refererRaw) {
 export async function recordClick(slug, request) {
   const target = String(slug || "").trim().toLowerCase();
   if (!target) return null;
-  const links = await readJsonArray(LINKS_FILE);
-  const idx = links.findIndex((item) => item.slug.toLowerCase() === target);
-  if (idx === -1) return null;
 
   const nowIso = new Date().toISOString();
   const dayKey = nowIso.slice(0, 10);
   const { device, browser, os } = parseUserAgent(request?.headers?.get("user-agent"));
   const referrer = parseReferrer(request?.headers?.get("referer"));
+
+  if (hasDatabase()) {
+    const { pool, schema } = await ensureSchema();
+    const res = await pool.query(
+      `SELECT * FROM "${schema}"."links" WHERE LOWER(slug) = $1 LIMIT 1`,
+      [target]
+    );
+    const current = mapPgLinkRow(res.rows[0]);
+    if (!current) return null;
+
+    const prevAnalytics = current.analytics || {};
+    const daily = { ...(prevAnalytics.daily || {}) };
+    const devices = { ...(prevAnalytics.devices || {}) };
+    const browsers = { ...(prevAnalytics.browsers || {}) };
+    const osMap = { ...(prevAnalytics.os || {}) };
+    const referrers = { ...(prevAnalytics.referrers || {}) };
+
+    daily[dayKey] = (daily[dayKey] || 0) + 1;
+    devices[device] = (devices[device] || 0) + 1;
+    browsers[browser] = (browsers[browser] || 0) + 1;
+    osMap[os] = (osMap[os] || 0) + 1;
+    referrers[referrer] = (referrers[referrer] || 0) + 1;
+
+    const recentClicks = [
+      { at: nowIso, device, browser, os, referrer },
+      ...(Array.isArray(prevAnalytics.recentClicks) ? prevAnalytics.recentClicks : []),
+    ].slice(0, 20);
+
+    const nextAnalytics = {
+      daily,
+      devices,
+      browsers,
+      os: osMap,
+      referrers,
+      recentClicks,
+    };
+
+    const updatedRes = await pool.query(
+      `UPDATE "${schema}"."links"
+       SET clicks = clicks + 1, last_clicked_at = $2, analytics = $3::jsonb
+       WHERE id = $1
+       RETURNING *`,
+      [current.id, nowIso, JSON.stringify(nextAnalytics)]
+    );
+    return sanitizeLink(mapPgLinkRow(updatedRes.rows[0]));
+  }
+
+  const links = await readJsonArray(LINKS_FILE);
+  const idx = links.findIndex((item) => item.slug.toLowerCase() === target);
+  if (idx === -1) return null;
 
   const prevAnalytics = links[idx].analytics || {};
   const daily = { ...(prevAnalytics.daily || {}) };
