@@ -28,6 +28,10 @@ async function LoginContent({ searchParams }) {
       ? `/api/auth/signin/sre-sso?next=${encodeURIComponent(safeNext)}`
       : "/api/auth/signin/sre-sso";
 
+  if (!errorKey) {
+    redirect(ssoStartUrl);
+  }
+
   return (
     <main className="min-h-[100dvh] w-full bg-white text-[#06241a] flex items-center justify-center p-6">
       <div className="w-full max-w-[400px] space-y-6">
