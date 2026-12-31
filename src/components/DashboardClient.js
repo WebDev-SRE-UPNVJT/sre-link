@@ -86,8 +86,9 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
   const [activeTab, setActiveTab] = useState("links"); // "links" | "analytics" | "domains"
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  // Create Link Modal state
+  // Create / Edit Link Modal state
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [editingLink, setEditingLink] = useState(null);
   const [targetUrl, setTargetUrl] = useState("");
   const [title, setTitle] = useState("");
   const [customSlug, setCustomSlug] = useState("");
@@ -110,14 +111,6 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
   // Feedback
   const [copiedId, setCopiedId] = useState(null);
   const [toast, setToast] = useState(null);
-
-  // Inline edit state
-  const [editingId, setEditingId] = useState(null);
-  const [editTitle, setEditTitle] = useState("");
-  const [editSlug, setEditSlug] = useState("");
-  const [editTargetUrl, setEditTargetUrl] = useState("");
-  const [savingEdit, setSavingEdit] = useState(false);
-  const [editError, setEditError] = useState("");
 
   const [busyId, setBusyId] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -148,7 +141,6 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
     function onKeyDown(e) {
       if (e.key === "Escape") {
         if (createModalOpen) setCreateModalOpen(false);
-        if (editingId) setEditingId(null);
         if (mobileNavOpen) setMobileNavOpen(false);
         return;
       }
@@ -164,7 +156,7 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [createModalOpen, editingId, mobileNavOpen]);
+  }, [createModalOpen, mobileNavOpen]);
 
   function showToast(message, tone = "success") {
     setToast({ message, tone });
@@ -174,6 +166,7 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
   }
 
   function resetCreateModal() {
+    setEditingLink(null);
     setTargetUrl("");
     setTitle("");
     setCustomSlug("");
@@ -185,6 +178,34 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
     setProtectEnabled(false);
     setLinkPassword("");
     setFormError("");
+  }
+
+  function openEditModal(link) {
+    setEditingLink(link);
+    setTargetUrl(link.targetUrl || "");
+    setTitle(link.title || "");
+    setCustomSlug(link.slug || "");
+    if (link.expiresAt) {
+      const d = new Date(link.expiresAt);
+      setHasExpiry(true);
+      setExpiryParts({
+        day: d.getDate(),
+        month: d.getMonth(),
+        year: d.getFullYear(),
+        hour: d.getHours(),
+        minute: d.getMinutes(),
+      });
+    } else {
+      setHasExpiry(false);
+      setExpiryParts(getDefaultExpiryParts());
+    }
+    setUtmSource(link.utm?.source || "");
+    setUtmMedium(link.utm?.medium || "");
+    setUtmCampaign(link.utm?.campaign || "");
+    setProtectEnabled(Boolean(link.isProtected));
+    setLinkPassword("");
+    setFormError("");
+    setCreateModalOpen(true);
   }
 
   const stats = useMemo(() => {
@@ -251,13 +272,62 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
       setFormError("Masukkan Long URL terlebih dahulu.");
       return;
     }
-    if (protectEnabled && !linkPassword.trim()) {
+    if (protectEnabled && !editingLink && !linkPassword.trim()) {
       setFormError("Masukkan kata sandi untuk Protect Link.");
       return;
     }
+    if (editingLink && !customSlug.trim()) {
+      setFormError("Slug tidak boleh kosong saat mengedit tautan.");
+      return;
+    }
+
+    const utmPayload =
+      utmSource.trim() || utmMedium.trim() || utmCampaign.trim()
+        ? {
+            source: utmSource.trim(),
+            medium: utmMedium.trim(),
+            campaign: utmCampaign.trim(),
+          }
+        : null;
+
+    const expiresPayload =
+      hasExpiry && computedExpiryDate ? computedExpiryDate.toISOString() : null;
 
     setCreating(true);
     try {
+      if (editingLink) {
+        const res = await fetch(`/api/links/${editingLink.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            targetUrl: targetUrl.trim(),
+            title: title.trim(),
+            slug: customSlug.trim(),
+            expiresAt: expiresPayload,
+            utm: utmPayload,
+            ...(protectEnabled
+              ? linkPassword.trim()
+                ? { password: linkPassword.trim() }
+                : {}
+              : editingLink.isProtected
+                ? { clearPassword: true }
+                : {}),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setFormError(data?.error || "Gagal memperbarui shortlink.");
+          return;
+        }
+        setLinks((prev) =>
+          prev.map((item) => (item.id === editingLink.id ? data.link : item))
+        );
+        setCreateModalOpen(false);
+        resetCreateModal();
+        showToast(`Perubahan /${data.link.slug} disimpan`);
+        return;
+      }
+
       const res = await fetch("/api/links", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -265,15 +335,8 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
           targetUrl: targetUrl.trim(),
           title: title.trim() || undefined,
           customSlug: customSlug.trim() || undefined,
-          expiresAt: hasExpiry && computedExpiryDate ? computedExpiryDate.toISOString() : null,
-          utm:
-            utmSource.trim() || utmMedium.trim() || utmCampaign.trim()
-              ? {
-                  source: utmSource.trim(),
-                  medium: utmMedium.trim(),
-                  campaign: utmCampaign.trim(),
-                }
-              : null,
+          expiresAt: expiresPayload,
+          utm: utmPayload,
           password: protectEnabled ? linkPassword.trim() : null,
         }),
       });
@@ -288,7 +351,7 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
       resetCreateModal();
       await handleCopy(`${cleanShortBase}/${data.link.slug}`, data.link.id);
     } catch {
-      setFormError("Terjadi kesalahan jaringan saat membuat shortlink.");
+      setFormError("Terjadi kesalahan jaringan saat menyimpan shortlink.");
     } finally {
       setCreating(false);
     }
@@ -323,48 +386,10 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
       const res = await fetch(`/api/links/${link.id}`, { method: "DELETE" });
       if (res.ok) {
         setLinks((prev) => prev.filter((item) => item.id !== link.id));
-        if (editingId === link.id) setEditingId(null);
         showToast(`Shortlink /${link.slug} dihapus`);
       }
     } finally {
       setBusyId(null);
-    }
-  }
-
-  function startInlineEdit(link) {
-    setEditingId(link.id);
-    setEditTitle(link.title || "");
-    setEditSlug(link.slug);
-    setEditTargetUrl(link.targetUrl);
-    setEditError("");
-  }
-
-  async function handleSaveEdit(e, id) {
-    e.preventDefault();
-    setSavingEdit(true);
-    setEditError("");
-    try {
-      const res = await fetch(`/api/links/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: editTitle.trim(),
-          slug: editSlug.trim(),
-          targetUrl: editTargetUrl.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setEditError(data?.error || "Gagal memperbarui shortlink.");
-        return;
-      }
-      setLinks((prev) => prev.map((item) => (item.id === id ? data.link : item)));
-      setEditingId(null);
-      showToast(`Perubahan /${data.link.slug} disimpan`);
-    } catch {
-      setEditError("Terjadi kesalahan jaringan saat menyimpan.");
-    } finally {
-      setSavingEdit(false);
     }
   }
 
@@ -723,97 +748,12 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                     const destHost = getHostname(link.targetUrl);
                     const isCopied = copiedId === link.id;
                     const isBusy = busyId === link.id;
-                    const isEditing = editingId === link.id;
                     const expired =
                       Boolean(link.expiresAt) && new Date(link.expiresAt).getTime() <= nowMs;
 
                     return (
                       <article key={link.id} className="p-4 sm:p-5 transition-colors hover:bg-[#fafbfa]">
-                        {isEditing ? (
-                          <form onSubmit={(e) => handleSaveEdit(e, link.id)} className="space-y-3">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-semibold text-[#065f46]">
-                                Edit Tautan
-                              </span>
-                              <span className="text-xs text-[#4c5e56]">
-                                Tekan Esc untuk batal
-                              </span>
-                            </div>
-
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                              <div>
-                                <label htmlFor={`edit-title-${link.id}`} className="block text-xs font-medium text-[#35473f] mb-1">
-                                  Judul
-                                </label>
-                                <input
-                                  id={`edit-title-${link.id}`}
-                                  type="text"
-                                  value={editTitle}
-                                  onChange={(e) => setEditTitle(e.target.value)}
-                                  className="w-full h-10 px-3 rounded-[7px] border border-[#cfd8d3] bg-white text-sm text-[#0f1f19] focus:border-[#065f46] focus:outline-none"
-                                />
-                              </div>
-
-                              <div>
-                                <label htmlFor={`edit-slug-${link.id}`} className="block text-xs font-medium text-[#35473f] mb-1">
-                                  Slug
-                                </label>
-                                <div className="flex items-center h-10 rounded-[7px] border border-[#cfd8d3] bg-white overflow-hidden focus-within:border-[#065f46]">
-                                  <span className="px-2 h-full flex items-center bg-[#f6f7f6] border-r border-[#e3e7e4] font-mono text-xs text-[#4c5e56]">
-                                    /
-                                  </span>
-                                  <input
-                                    id={`edit-slug-${link.id}`}
-                                    type="text"
-                                    value={editSlug}
-                                    onChange={(e) => setEditSlug(e.target.value)}
-                                    className="w-full h-full px-2.5 font-mono text-sm text-[#0f1f19] focus:outline-none"
-                                  />
-                                </div>
-                              </div>
-
-                              <div>
-                                <label htmlFor={`edit-url-${link.id}`} className="block text-xs font-medium text-[#35473f] mb-1">
-                                  URL Tujuan
-                                </label>
-                                <input
-                                  id={`edit-url-${link.id}`}
-                                  type="text"
-                                  value={editTargetUrl}
-                                  onChange={(e) => setEditTargetUrl(e.target.value)}
-                                  className="w-full h-10 px-3 rounded-[7px] border border-[#cfd8d3] bg-white text-sm text-[#0f1f19] focus:border-[#065f46] focus:outline-none"
-                                />
-                              </div>
-                            </div>
-
-                            {editError && (
-                              <div
-                                role="alert"
-                                className="px-3 py-2 rounded-[7px] bg-[#fef2f2] border border-[#fecaca] text-[#991b1b] text-xs font-medium"
-                              >
-                                {editError}
-                              </div>
-                            )}
-
-                            <div className="flex items-center justify-end gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setEditingId(null)}
-                                className="min-h-[38px] px-3.5 py-1.5 rounded-[7px] border border-[#e3e7e4] bg-white text-xs font-semibold text-[#35473f] hover:bg-[#f6f7f6]"
-                              >
-                                Batal
-                              </button>
-                              <button
-                                type="submit"
-                                disabled={savingEdit}
-                                className="min-h-[38px] px-4 py-1.5 rounded-[7px] bg-[#065f46] hover:bg-[#047857] text-white text-xs font-semibold disabled:opacity-60"
-                              >
-                                {savingEdit ? "Menyimpan..." : "Simpan"}
-                              </button>
-                            </div>
-                          </form>
-                        ) : (
-                          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                             <div className="flex items-start gap-3.5 min-w-0">
                               <div className="w-9 h-9 rounded-[8px] bg-[#f1f4f2] border border-[#e3e7e4] text-[#35473f] flex items-center justify-center font-mono font-semibold text-xs shrink-0 uppercase">
                                 {(destHost || link.slug).slice(0, 2)}
@@ -905,7 +845,7 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => startInlineEdit(link)}
+                                onClick={() => openEditModal(link)}
                                 className="min-h-[38px] px-3 py-1.5 rounded-[7px] border border-[#e3e7e4] bg-white hover:bg-[#f6f7f6] text-xs font-semibold text-[#0f1f19] transition-colors disabled:opacity-50"
                               >
                                 Edit
@@ -921,7 +861,6 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                               </button>
                             </div>
                           </div>
-                        )}
                       </article>
                     );
                   })}
@@ -1048,7 +987,7 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
           <div className="w-full max-w-xl bg-white rounded-[14px] border border-[#e3e7e4] shadow-xl my-auto">
             <div className="px-6 py-4 border-b border-[#e3e7e4] flex items-center justify-between">
               <h2 id="create-link-title" className="text-base font-semibold text-[#0f1f19]">
-                Create Link
+                {editingLink ? "Edit Tautan" : "Create Link"}
               </h2>
               <button
                 type="button"
@@ -1371,7 +1310,11 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                       type="password"
                       value={linkPassword}
                       onChange={(e) => setLinkPassword(e.target.value)}
-                      placeholder="Masukkan kata sandi"
+                      placeholder={
+                        editingLink?.isProtected
+                          ? "Kosongkan jika tetap pakai kata sandi lama"
+                          : "Masukkan kata sandi"
+                      }
                       className="w-full h-9 px-3 rounded-[7px] border border-[#cfd8d3] bg-white text-xs text-[#0f1f19]"
                     />
                   </div>
@@ -1400,7 +1343,11 @@ export default function DashboardClient({ session, initialLinks, shortBaseUrl })
                   disabled={creating}
                   className="min-h-[40px] px-5 py-2 rounded-[8px] bg-[#065f46] hover:bg-[#047857] text-white text-xs font-semibold disabled:opacity-60"
                 >
-                  {creating ? "Menyimpan..." : "Create Link"}
+                  {creating
+                    ? "Menyimpan..."
+                    : editingLink
+                      ? "Simpan Perubahan"
+                      : "Create Link"}
                 </button>
               </div>
             </form>
